@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Connect to Pulsewave</title>
+  <style>
+    :root{--bg:#f4f5f8;--surface:#fff;--line:#e2e4ea;--line-strong:#cdd1da;--ink:#15171d;--muted:#4f5565;--faint:#697082;--accent:#1c2540;--accent-hover:#2d3b5e}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font:400 15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:24px 16px}
+    main{max-width:480px;margin:0 auto}
+    .mark{width:32px;height:32px;border-radius:8px;background:var(--accent);color:#fff;display:grid;place-items:center}
+    .ic{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+    h1{margin:24px 0 4px;font-size:24px;line-height:1.2;letter-spacing:-.02em}
+    .lede{margin:0;color:var(--muted)}
+    .alert{display:none;gap:8px;align-items:flex-start;margin-top:24px;padding:12px;border-radius:12px;background:var(--surface);border:1px solid var(--line-strong);font-size:14px}
+    .alert.show{display:flex}
+    .alert .ic{margin-top:1px}
+    form{margin-top:24px}
+    label{display:block;margin-bottom:4px;font-size:13px;font-weight:500;color:var(--muted)}
+    input{width:100%;height:48px;padding:0 12px;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font:500 16px system-ui,sans-serif;transition:border-color 180ms ease-out}
+    input:focus{outline:1px solid var(--accent);border-color:var(--accent)}
+    .hint{margin:8px 0 0;font-size:13px;color:var(--faint)}
+    button{width:100%;height:48px;margin-top:24px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:600 15px system-ui,sans-serif;transition:background-color 180ms ease-out}
+    button:active{background:var(--accent-hover)}
+    @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+  </style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true">
+    <svg class="ic" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>
+  </div>
+  <h1>Connect to your server</h1>
+  <p class="lede">Pulsewave downloads through a server that runs yt-dlp. Enter the address where yours is running.</p>
+
+  <div class="alert" id="alert" role="alert">
+    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
+    <p style="margin:0" id="alertText"></p>
+  </div>
+
+  <form id="form">
+    <label for="server">Server address</label>
+    <input id="server" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://pulsewave.example.com">
+    <p class="hint">Running it on this phone with Termux? Use http://localhost:3000, and start the server in Termux first.</p>
+    <button type="submit">Connect</button>
+  </form>
+</main>
+<script>
+  var params = new URLSearchParams(location.search);
+  var server = params.get('server') || '';
+  var reason = params.get('reason');
+  var input = document.getElementById('server');
+  input.value = server;
+  if (reason) {
+    document.getElementById('alertText').textContent = "Can't reach " + (server || 'the server') + ' (' + reason + ').';
+    document.getElementById('alert').classList.add('show');
+  }
+  document.getElementById('form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    if (window.Android && window.Android.setServer) window.Android.setServer(input.value);
+  });
+</script>
+</body>
+</html>

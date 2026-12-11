@@ -1,0 +1,4 @@
+// Top-level build file. Versions are pinned to a known-good set (AGP 8.5.2 + Gradle 8.9 + JDK 17).
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

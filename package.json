@@ -1,0 +1,17 @@
+{
+  "name": "pulsewave",
+  "version": "1.0.0",
+  "description": "Pulsewave - a neon, animated mobile web app to search YouTube and download music (MP3) or videos (MP4).",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}

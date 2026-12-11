@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Values the build can override:  ./gradlew assembleRelease -PserverUrl=https://your-server -PversionCode=5 -PversionName=1.0.5
+def serverUrl      = (project.findProperty('serverUrl') ?: 'http://localhost:3000').toString().replace('"', '').trim()
+def appVersionCode = (project.findProperty('versionCode') ?: '1').toString().toInteger()
+def appVersionName = (project.findProperty('versionName') ?: '1.0.0').toString()
+
+android {
+    namespace 'app.pulsewave'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'app.pulsewave'
+        minSdk 24
+        targetSdk 34
+        versionCode appVersionCode
+        versionName appVersionName
+
+        // The server the app opens first. People can change it inside the app.
+        buildConfigField 'String', 'DEFAULT_SERVER_URL', "\"${serverUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    // One fixed key, so every build can be installed over the previous one without uninstalling.
+    // The key lives in this repository. Replace keystore/pulsewave.jks before publishing the app widely.
+    signingConfigs {
+        release {
+            storeFile rootProject.file('keystore/pulsewave.jks')
+            storePassword 'pulsewave'
+            keyAlias 'pulsewave'
+            keyPassword 'pulsewave'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

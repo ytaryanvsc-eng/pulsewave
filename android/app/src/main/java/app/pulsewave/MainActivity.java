@@ -1,0 +1,238 @@
+package app.pulsewave;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+/**
+ * Pulsewave for Android: a thin shell around the Pulsewave web app.
+ *
+ * - Opens the server address saved in the app (default: BuildConfig.DEFAULT_SERVER_URL).
+ * - If the server can't be reached, shows assets/connect.html where the address can be changed.
+ * - Files the web app finishes are saved to the phone's Downloads folder with the system download manager.
+ * - Links that leave the server (for example to YouTube) open in the browser.
+ */
+public class MainActivity extends Activity {
+
+    private static final String PREFS = "pulsewave";
+    private static final String KEY_SERVER = "server_url";
+    private static final String ASSET_PREFIX = "file:///android_asset/";
+    private static final String CONNECT_PAGE = ASSET_PREFIX + "connect.html";
+    private static final int REQ_STORAGE = 1;
+
+    private WebView web;
+    private String[] pendingDownload; // url, contentDisposition, mimeType
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        web = new WebView(this);
+        web.setBackgroundColor(0xFFF4F5F8);
+        setContentView(web);
+
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true); // keeps search history and the downloads list
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setUserAgentString(settings.getUserAgentString() + " PulsewaveApp");
+
+        web.addJavascriptInterface(new Bridge(), "Android");
+        web.setWebViewClient(new Client());
+        web.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) ->
+                startDownload(url, contentDisposition, mimeType));
+
+        loadServer();
+    }
+
+    // ---------- server address ----------
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private String serverUrl() {
+        return prefs().getString(KEY_SERVER, BuildConfig.DEFAULT_SERVER_URL);
+    }
+
+    private void loadServer() {
+        web.loadUrl(serverUrl());
+    }
+
+    private void showConnect(String reason) {
+        String url = CONNECT_PAGE + "?server=" + Uri.encode(serverUrl());
+        if (reason != null && !reason.isEmpty()) {
+            url += "&reason=" + Uri.encode(reason);
+        }
+        web.loadUrl(url);
+    }
+
+    private boolean onConnectPage() {
+        String current = web.getUrl();
+        return current != null && current.startsWith(ASSET_PREFIX);
+    }
+
+    /** Turns what a person typed into a full address, or returns null if it can't be one. */
+    static String normalize(String raw) {
+        if (raw == null) return null;
+        String v = raw.trim();
+        if (v.isEmpty()) return null;
+        if (!v.matches("(?i)^https?://.*")) {
+            boolean local = v.matches("(?i)^(localhost|127\\.\\d+\\.\\d+\\.\\d+|10\\.\\d+\\.\\d+\\.\\d+"
+                    + "|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+)(:\\d+)?(/.*)?$");
+            v = (local ? "http://" : "https://") + v;
+        }
+        while (v.endsWith("/")) {
+            v = v.substring(0, v.length() - 1);
+        }
+        Uri uri = Uri.parse(v);
+        String host = uri.getHost();
+        return (host == null || host.isEmpty()) ? null : v;
+    }
+
+    private static boolean sameOrigin(Uri a, Uri b) {
+        return a.getScheme() != null && a.getScheme().equals(b.getScheme())
+                && a.getHost() != null && a.getHost().equalsIgnoreCase(b.getHost())
+                && a.getPort() == b.getPort();
+    }
+
+    // ---------- web view callbacks ----------
+
+    private class Client extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            if (!request.isForMainFrame()) return false;
+            Uri uri = request.getUrl();
+            if (uri.toString().startsWith(ASSET_PREFIX)) return false;
+            if (sameOrigin(uri, Uri.parse(serverUrl()))) return false;
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            } catch (Exception ignored) {
+                // no app can open it
+            }
+            return true;
+        }
+
+        // On Android 6+ this is only called when the main page fails to load.
+        @SuppressWarnings("deprecation")
+        @Override
+        public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+            showConnect(description);
+        }
+    }
+
+    /** Methods the connect page can call. Only the app's own connect page may change the server. */
+    private class Bridge {
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(() -> showConnect(null));
+        }
+
+        @JavascriptInterface
+        public void setServer(final String raw) {
+            runOnUiThread(() -> {
+                if (!onConnectPage()) return;
+                String url = normalize(raw);
+                if (url == null) {
+                    Toast.makeText(MainActivity.this, "Enter a valid server address.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                prefs().edit().putString(KEY_SERVER, url).apply();
+                loadServer();
+            });
+        }
+    }
+
+    // ---------- saving files ----------
+
+    private void startDownload(String url, String contentDisposition, String mimeType) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingDownload = new String[]{url, contentDisposition, mimeType};
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
+            return;
+        }
+        enqueue(url, contentDisposition, mimeType);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_STORAGE || pendingDownload == null) return;
+        String[] pending = pendingDownload;
+        pendingDownload = null;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            enqueue(pending[0], pending[1], pending[2]);
+        } else {
+            Toast.makeText(this, "Allow storage access to save files to Downloads.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void enqueue(String url, String contentDisposition, String mimeType) {
+        try {
+            String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            if (mimeType != null && !mimeType.isEmpty()) request.setMimeType(mimeType);
+            request.setTitle(name);
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            manager.enqueue(request);
+            Toast.makeText(this, "Saving " + name + " to Downloads", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Couldn't save the file: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ---------- back button ----------
+
+    @Override
+    public void onBackPressed() {
+        if (onConnectPage()) {
+            finish();
+            return;
+        }
+        // Let the web app close its sheet / leave a tab first; it answers true when it handled the press.
+        web.evaluateJavascript("(function(){return !!(window.__pwBack && window.__pwBack());})()", value -> {
+            if ("true".equals(value)) return;
+            if (web.canGoBack()) web.goBack();
+            else finish();
+        });
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        web.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+    }
+
+    @Override
+    protected void onDestroy() {
+        web.destroy();
+        super.onDestroy();
+    }
+}

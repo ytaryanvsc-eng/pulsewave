@@ -1,0 +1,11 @@
+node_modules
+downloads
+*.log
+cookies.txt
+
+# Android build output (the signing key in android/keystore is kept on purpose)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk

@@ -1,0 +1,7 @@
+node_modules
+downloads
+.git
+.github
+android
+termux
+*.log
