@@ -140,7 +140,7 @@ public class MainActivity extends Activity {
     }
 
     /** Methods the connect page can call. Only the app's own connect page may change the server. */
-    private class Bridge {
+    public class Bridge {
         @JavascriptInterface
         public void openSettings() {
             runOnUiThread(() -> showConnect(null));
