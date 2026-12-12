@@ -7,17 +7,24 @@ import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 /**
@@ -27,6 +34,7 @@ import android.widget.Toast;
  * - If the server can't be reached, shows assets/connect.html where the address can be changed.
  * - Files the web app finishes are saved to the phone's Downloads folder with the system download manager.
  * - Links that leave the server (for example to YouTube) open in the browser.
+ * - Videos play inside the page (YouTube's embedded player); its full-screen button turns the phone sideways.
  */
 public class MainActivity extends Activity {
 
@@ -36,8 +44,14 @@ public class MainActivity extends Activity {
     private static final String CONNECT_PAGE = ASSET_PREFIX + "connect.html";
     private static final int REQ_STORAGE = 1;
 
+    private FrameLayout root;
     private WebView web;
     private String[] pendingDownload; // url, contentDisposition, mimeType
+
+    // full-screen video
+    private View customView;
+    private WebChromeClient.CustomViewCallback customCallback;
+    private int savedUi;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -46,7 +60,10 @@ public class MainActivity extends Activity {
 
         web = new WebView(this);
         web.setBackgroundColor(0xFFF4F5F8);
-        setContentView(web);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(0xFFF4F5F8);
+        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
 
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -55,8 +72,11 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setUserAgentString(settings.getUserAgentString() + " PulsewaveApp");
 
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true); // the embedded player needs them
+
         web.addJavascriptInterface(new Bridge(), "Android");
         web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Chrome());
         web.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) ->
                 startDownload(url, contentDisposition, mimeType));
 
@@ -139,6 +159,62 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Lets the video player go full screen. */
+    private class Chrome extends WebChromeClient {
+        @Override
+        public void onShowCustomView(View view, CustomViewCallback callback) {
+            if (customView != null) {
+                callback.onCustomViewHidden();
+                return;
+            }
+            customView = view;
+            customCallback = callback;
+            view.setBackgroundColor(0xFF000000);
+            root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            enterFullscreen();
+        }
+
+        @Override
+        public void onHideCustomView() {
+            hideCustomView();
+        }
+
+        // The default poster can crash on some phones; a 1x1 picture avoids it.
+        @Override
+        public Bitmap getDefaultVideoPoster() {
+            return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        }
+    }
+
+    private void hideCustomView() {
+        if (customView == null) return;
+        root.removeView(customView);
+        customView = null;
+        exitFullscreen();
+        WebChromeClient.CustomViewCallback cb = customCallback;
+        customCallback = null;
+        if (cb != null) cb.onCustomViewHidden();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void enterFullscreen() {
+        View decor = getWindow().getDecorView();
+        savedUi = decor.getSystemUiVisibility();
+        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void exitFullscreen() {
+        getWindow().getDecorView().setSystemUiVisibility(savedUi);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+    }
+
     /** Methods the connect page can call. Only the app's own connect page may change the server. */
     public class Bridge {
         @JavascriptInterface
@@ -206,6 +282,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (customView != null) {
+            hideCustomView();
+            return;
+        }
         if (onConnectPage()) {
             finish();
             return;
@@ -232,6 +312,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        hideCustomView();
         web.destroy();
         super.onDestroy();
     }

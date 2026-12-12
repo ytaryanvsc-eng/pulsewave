@@ -1,12 +1,12 @@
 {
   "name": "Pulsewave",
   "short_name": "Pulsewave",
-  "description": "Search YouTube and save songs as MP3 or videos as MP4.",
+  "description": "Watch YouTube videos, search, and save songs as MP3 or videos as MP4.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#f4f5f8",
   "theme_color": "#f4f5f8",
   "icons": [

@@ -5,7 +5,8 @@
  * ----------------
  * A tiny Express backend that shells out to yt-dlp (+ ffmpeg) so the
  * mobile web app can:
- *   - search YouTube by typing a video / song name
+ *   - search YouTube and fill the home feed, channel pages and "Up next"
+ *   - load video details (the video itself plays in YouTube's own embedded player)
  *   - download the result as MP3 (audio) or MP4 (video)
  *   - show live download progress over Server-Sent Events
  *
@@ -167,54 +168,235 @@ app.get('/api/health', async (_req, res) => {
   res.json(healthCache.data);
 });
 
-// ---------- search ----------
-const searchCache = new Map(); // key -> { at, items }
-const SEARCH_TTL = 2 * 60 * 1000;
+// ---------- YouTube lookups (search, home feed, video info, related, channel) ----------
+const CH_RE = /^UC[A-Za-z0-9_-]{22}$/;
 
-app.get('/api/search', rateLimit({ windowMs: 60000, max: 40 }), async (req, res) => {
-  const q = String(req.query.q || '').trim().replace(/\s+/g, ' ').slice(0, 120);
-  if (!q) return res.status(400).json({ error: 'Type a song or video name to search.' });
-  const n = Math.min(30, Math.max(1, parseInt(req.query.n, 10) || 20));
-  const key = `${q.toLowerCase()}|${n}`;
-
-  const hit = searchCache.get(key);
-  if (hit && Date.now() - hit.at < SEARCH_TTL) return res.json({ query: q, items: hit.items });
-
-  try {
-    const out = await run(
-      YTDLP,
-      [...baseArgs(), '--flat-playlist', '--dump-json', '--ignore-errors', `ytsearch${n}:${q}`],
-      { timeout: 45000 }
-    );
-    const items = [];
-    for (const line of out.split('\n')) {
-      if (!line.trim()) continue;
-      let j;
-      try {
-        j = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!j || !ID_RE.test(j.id || '')) continue;
-      items.push({
-        id: j.id,
-        title: j.title || 'Untitled',
-        channel: j.channel || j.uploader || '',
-        duration: Number(j.duration) || 0,
-        durationText: fmtDuration(j.duration),
-        views: Number(j.view_count) || 0,
-        thumb: `https://i.ytimg.com/vi/${j.id}/hqdefault.jpg`,
-      });
+// Small in-memory cache that also shares one lookup between people asking for the same thing.
+const memo = new Map(); // key -> { at, value } | { pending }
+function cached(key, ttl, fn) {
+  const hit = memo.get(key);
+  if (hit) {
+    if (hit.pending) return hit.pending;
+    if (Date.now() - hit.at < ttl) return Promise.resolve(hit.value);
+  }
+  const pending = fn().then(
+    (value) => {
+      memo.set(key, { at: Date.now(), value });
+      while (memo.size > 300) memo.delete(memo.keys().next().value);
+      return value;
+    },
+    (e) => {
+      memo.delete(key);
+      throw e;
     }
-    searchCache.set(key, { at: Date.now(), items });
-    if (searchCache.size > 200) searchCache.delete(searchCache.keys().next().value);
+  );
+  memo.set(key, { pending });
+  return pending;
+}
+
+function parseJsonLines(out) {
+  const rows = [];
+  for (const line of String(out).split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      rows.push(JSON.parse(line));
+    } catch {
+      /* skip anything that is not JSON */
+    }
+  }
+  return rows;
+}
+
+function toItem(j) {
+  if (!j || !ID_RE.test(j.id || '')) return null;
+  return {
+    id: j.id,
+    title: j.title || 'Untitled',
+    channel: j.channel || j.uploader || '',
+    channelId: CH_RE.test(j.channel_id || '') ? j.channel_id : '',
+    duration: Number(j.duration) || 0,
+    durationText: fmtDuration(j.duration),
+    views: Number(j.view_count) || 0,
+    thumb: `https://i.ytimg.com/vi/${j.id}/hqdefault.jpg`,
+  };
+}
+
+function uniqueItems(list) {
+  const seen = new Set();
+  return list.filter((it) => it && !seen.has(it.id) && seen.add(it.id));
+}
+
+async function ytSearch(q, n) {
+  const out = await run(
+    YTDLP,
+    [...baseArgs(), '--flat-playlist', '--dump-json', '--ignore-errors', `ytsearch${n}:${q}`],
+    { timeout: 45000 }
+  );
+  return uniqueItems(parseJsonLines(out).map(toItem));
+}
+
+function sendYtError(res, e, verb) {
+  if (e.code === 'ENOENT') {
+    return res.status(503).json({ error: 'yt-dlp is not installed on the server.', code: 'NO_YTDLP' });
+  }
+  if (e.code === 'ETIMEDOUT') return res.status(504).json({ error: 'YouTube took too long to answer. Try again.' });
+  const lastLine = String(e.stderr || e.message).trim().split('\n').filter(Boolean).pop() || '';
+  res.status(502).json({ error: friendlyError(lastLine).replace(/^Download failed: /, `${verb}: `) });
+}
+
+const cleanText = (v, max) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, max);
+const clampInt = (v, min, max, dflt) => Math.min(max, Math.max(min, parseInt(v, 10) || dflt));
+
+// search
+app.get('/api/search', rateLimit({ windowMs: 60000, max: 40 }), async (req, res) => {
+  const q = cleanText(req.query.q, 120);
+  if (!q) return res.status(400).json({ error: 'Type a song or video name to search.' });
+  const n = clampInt(req.query.n, 1, 50, 20);
+  try {
+    const items = await cached(`search|${q.toLowerCase()}|${n}`, 2 * 60 * 1000, () => ytSearch(q, n));
     res.json({ query: q, items });
   } catch (e) {
-    if (e.code === 'ENOENT') {
-      return res.status(503).json({ error: 'yt-dlp is not installed on the server.', code: 'NO_YTDLP' });
-    }
-    if (e.code === 'ETIMEDOUT') return res.status(504).json({ error: 'YouTube took too long to answer. Try again.' });
-    res.status(502).json({ error: friendlyError(e.stderr || e.message).replace(/^Download failed: /, 'Search failed: ') });
+    sendYtError(res, e, 'Search failed');
+  }
+});
+
+// home feed: YouTube no longer offers a public "trending" list, so each category is a fresh search
+const FEEDS = {
+  all: ['popular videos today', 'new songs this week', 'latest news today'],
+  music: ['new songs this week', 'latest Hindi songs'],
+  gaming: ['gaming highlights this week'],
+  news: ['latest news today'],
+  podcasts: ['podcast full episode'],
+  sports: ['sports highlights today'],
+  comedy: ['stand up comedy special'],
+  tech: ['latest tech reviews'],
+  cooking: ['easy recipes to cook at home'],
+  movies: ['new movie trailers'],
+};
+
+app.get('/api/feed', rateLimit({ windowMs: 60000, max: 30 }), async (req, res) => {
+  const cat = String(req.query.cat || 'all');
+  if (!Object.prototype.hasOwnProperty.call(FEEDS, cat)) return res.status(400).json({ error: 'Unknown category.' });
+  const n = clampInt(req.query.n, 6, 48, 18);
+  try {
+    const items = await cached(`feed|${cat}|${n}`, 15 * 60 * 1000, async () => {
+      const queries = FEEDS[cat];
+      const per = Math.ceil(n / queries.length);
+      const settled = await Promise.allSettled(queries.map((q) => ytSearch(q, per)));
+      const lists = settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+      if (!lists.length) throw settled[0].reason;
+      const mixed = [];
+      for (let i = 0; i < per; i++) for (const l of lists) if (l[i]) mixed.push(l[i]); // take turns between queries
+      return uniqueItems(mixed).slice(0, n);
+    });
+    res.json({ cat, items });
+  } catch (e) {
+    sendYtError(res, e, 'Could not load videos');
+  }
+});
+
+// details for the watch page
+async function ytInfo(id) {
+  const out = await run(
+    YTDLP,
+    [...baseArgs(), '--dump-json', '--skip-download', '--ignore-no-formats-error', `https://www.youtube.com/watch?v=${id}`],
+    { timeout: 45000 }
+  );
+  const j = parseJsonLines(out)[0];
+  if (!j) throw Object.assign(new Error('Video unavailable'), { code: 'EXIT' });
+  const d = String(j.upload_date || '');
+  return {
+    id,
+    title: j.title || 'Untitled',
+    channel: j.channel || j.uploader || '',
+    channelId: CH_RE.test(j.channel_id || '') ? j.channel_id : '',
+    subscribers: Number(j.channel_follower_count) || 0,
+    views: Number(j.view_count) || 0,
+    likes: Number(j.like_count) || 0,
+    uploadDate: /^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : '',
+    duration: Number(j.duration) || 0,
+    durationText: fmtDuration(j.duration),
+    isLive: !!j.is_live,
+    description: String(j.description || '').slice(0, 5000),
+  };
+}
+
+app.get('/api/video/:id', rateLimit({ windowMs: 60000, max: 60 }), async (req, res) => {
+  const id = req.params.id;
+  if (!ID_RE.test(id)) return res.status(400).json({ error: 'That video id looks invalid.' });
+  try {
+    res.json(await cached(`info|${id}`, 30 * 60 * 1000, () => ytInfo(id)));
+  } catch (e) {
+    sendYtError(res, e, 'Could not load details');
+  }
+});
+
+// "Up next": videos with a similar title
+function seedFromTitle(title) {
+  const t = String(title)
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/\b(official|music video|lyric video|lyrics|full video|video song|hd|4k|audio)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
+    .trim();
+  return t || String(title).slice(0, 80);
+}
+
+app.get('/api/related', rateLimit({ windowMs: 60000, max: 40 }), async (req, res) => {
+  const id = String(req.query.id || '');
+  const q = cleanText(req.query.q, 160);
+  if (!ID_RE.test(id)) return res.status(400).json({ error: 'That video id looks invalid.' });
+  if (!q) return res.status(400).json({ error: 'Missing the video title.' });
+  try {
+    const items = await cached(`related|${id}`, 30 * 60 * 1000, () => ytSearch(seedFromTitle(q), 20));
+    res.json({ id, items: items.filter((it) => it.id !== id).slice(0, 18) });
+  } catch (e) {
+    sendYtError(res, e, 'Could not load suggestions');
+  }
+});
+
+// a channel's newest videos
+app.get('/api/channel/:id', rateLimit({ windowMs: 60000, max: 30 }), async (req, res) => {
+  const id = req.params.id;
+  if (!CH_RE.test(id)) return res.status(400).json({ error: 'That channel id looks invalid.' });
+  const n = clampInt(req.query.n, 1, 50, 24);
+  try {
+    const data = await cached(`channel|${id}|${n}`, 10 * 60 * 1000, async () => {
+      const out = await run(
+        YTDLP,
+        [...baseArgs(), '--flat-playlist', '--dump-json', '--ignore-errors', '--playlist-end', String(n),
+          `https://www.youtube.com/channel/${id}/videos`],
+        { timeout: 45000 }
+      );
+      const rows = parseJsonLines(out);
+      const name = rows.map((r) => r.playlist_channel || r.playlist_uploader || r.channel || r.uploader).find(Boolean) || '';
+      const items = uniqueItems(rows.map(toItem)).map((it) => ({ ...it, channel: it.channel || name, channelId: it.channelId || id }));
+      return { id, name, items };
+    });
+    res.json(data);
+  } catch (e) {
+    sendYtError(res, e, 'Could not load the channel');
+  }
+});
+
+// search-as-you-type suggestions (fails quietly: the app still works without them)
+const SUGGEST_URL = process.env.SUGGEST_URL || 'https://suggestqueries.google.com/complete/search';
+app.get('/api/suggest', rateLimit({ windowMs: 60000, max: 150 }), async (req, res) => {
+  const q = cleanText(req.query.q, 80);
+  if (q.length < 2) return res.json({ q, items: [] });
+  try {
+    const items = await cached(`suggest|${q.toLowerCase()}`, 5 * 60 * 1000, async () => {
+      const u = new URL(SUGGEST_URL);
+      u.search = new URLSearchParams({ client: 'firefox', ds: 'yt', q }).toString();
+      const r = await fetch(u, { signal: AbortSignal.timeout(3500), headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (!r.ok) throw new Error(`suggest ${r.status}`);
+      const j = await r.json();
+      return Array.isArray(j) && Array.isArray(j[1]) ? j[1].filter((s) => typeof s === 'string').slice(0, 8) : [];
+    });
+    res.json({ q, items });
+  } catch {
+    res.json({ q, items: [] });
   }
 });
 

@@ -1,11 +1,20 @@
 # Pulsewave
 
-Search YouTube by song or video name and save it as **MP3** or **MP4**. A calm, light interface for phones, installable as an Android app (`.apk`) or to the home screen.
+Watch YouTube videos inside the app, search for anything, and save songs as **MP3** or videos as **MP4**. A calm, light interface for phones, installable as an Android app (`.apk`) or to the home screen.
 
-- Search by name, tap **MP3** or **MP4** on a result, or tap the result to preview it and choose a quality.
+**Watch**
+- A home feed with categories (Music, Gaming, News, Podcasts, Sports, Comedy, Tech, Cooking, Movies) and **Show more**.
+- Tap a video to watch it in the app. Use YouTube's own player: full screen, captions, speed and quality are all in it.
+- Tap the arrow at the top to shrink the video into a bar above the menu. It keeps playing while you browse.
+- **Up next** suggestions, with **Autoplay** to move on when a video ends.
+- Search with suggestions as you type, and recent searches.
+- Channel pages, **Subscribe**, and a Subscriptions tab with the newest videos from your channels.
+- A History tab that remembers what you watched. Subscriptions and history stay on your phone.
+
+**Save**
+- Tap the download button on any video, choose MP3 or MP4 and a quality, and watch the live progress in the Downloads tab.
 - MP3: 128 / 192 / 320 kbps, with cover art and song tags.
 - MP4: 360p to 1080p, in H.264 + AAC so it plays on any phone or TV.
-- Live progress, and a Downloads tab that remembers what you saved.
 
 ## How it works
 
@@ -13,7 +22,12 @@ Search YouTube by song or video name and save it as **MP3** or **MP4**. A calm, 
 Android app / browser  ──►  Pulsewave server (Node)  ──►  yt-dlp + ffmpeg  ──►  YouTube
 ```
 
-A phone can't download from YouTube on its own, so a small server does the work: it runs `yt-dlp` and `ffmpeg`, then hands the finished file to your phone. Finished files are deleted from the server after 30 minutes.
+The server finds videos (search, the home feed, channels, details) and makes the MP3 and MP4 files with `yt-dlp` and `ffmpeg`. **Playback is YouTube's own embedded player**, so the video itself streams straight from YouTube to your phone, not through the server. Finished downloads are deleted from the server after 30 minutes.
+
+Things to know about watching:
+- YouTube's player may show ads, the same as on youtube.com.
+- A few videos can't be played outside YouTube (the owner turned embedding off, or it is private or removed). The player then says so and offers **Open on YouTube**. You can still download most of them.
+- Playback needs an internet connection even when the server runs on your phone.
 
 **The APK is the app. The server still has to run somewhere.** Anyone who installs the APK needs a server address that works for them (see "Who can use your APK").
 
@@ -58,7 +72,9 @@ The `-s workflow` part matters: without that permission GitHub refuses the uploa
 
 Every time you change something in `android/` and push, a new APK is built and published. Each build gets a higher version number, so it installs over the old one without uninstalling.
 
-> The Android project was written without an Android SDK to build it on, so the first GitHub build is its first real test. If the run fails, open it in the Actions tab, copy the error and send it over. It is usually a one-line fix.
+> The Android project was written without an Android SDK to build it on, so the GitHub build is its real test. If the run fails, `get-apk.sh` prints the end of the error log. Copy it and send it over. It is usually a one-line fix.
+
+**What needs a new APK and what doesn't.** The app screens (everything in `public/`) and the server load from your server, so changing them only needs a server restart. A new APK is only needed for changes inside `android/`, such as full-screen video support.
 
 ### Who can use your APK
 
@@ -85,6 +101,8 @@ Your signing key (`android/keystore/pulsewave.jks`) is stored in the repository 
 You need **Node 18+**, **ffmpeg** and **yt-dlp** on the machine that runs the server.
 
 ### On your Android phone (Termux)
+
+> **Updating?** Download the new `Pulsewave.zip`, then run the `unzip -o ...` line from step 3 again. It overwrites the old files and keeps `node_modules`. Stop the server (Ctrl+C) and start it again. To also get a new APK, run `bash termux/get-apk.sh`.
 
 1. Install **Termux from F-Droid** (<https://f-droid.org/packages/com.termux/>). The Play Store version is outdated.
 2. Download `Pulsewave.zip` to your phone.
@@ -141,19 +159,24 @@ Put Caddy, nginx or Cloudflare Tunnel in front for HTTPS. Don't expose it to the
 | `YTDLP_PATH` / `FFMPEG_PATH` | `yt-dlp` / `ffmpeg` | Use if they aren't on your `PATH` |
 | `YTDLP_COOKIES` | none | Path to a `cookies.txt` for age-restricted videos or "confirm you're not a bot" errors |
 | `YTDLP_EXTRA_ARGS` | none | Extra yt-dlp flags, space separated |
+| `SUGGEST_URL` | Google's YouTube suggestions | Where search-as-you-type suggestions come from |
 
 ## Troubleshooting
 
 - **A banner says yt-dlp or ffmpeg is missing:** install it, or set `YTDLP_PATH` / `FFMPEG_PATH`, then restart the server.
 - **Search or downloads suddenly fail:** YouTube changes often. Update yt-dlp (`pip install -U yt-dlp`, or run `bash termux/setup.sh` on the phone). In Docker, rebuild the image.
 - **"Sign in to confirm you're not a bot" or age-restricted videos:** export a `cookies.txt` from a browser where you're signed in to YouTube and set `YTDLP_COOKIES` to its path.
+- **A video says it can't be played here:** its owner doesn't allow playing outside YouTube. Tap **Open on YouTube**, or download it instead.
+- **The video area stays black:** check your internet connection. The player loads from YouTube, not from the server.
+- **The home feed is empty or an error appears:** it needs yt-dlp. See the first two points above.
+- **Full screen doesn't turn the phone sideways:** build a new APK with `bash termux/get-apk.sh`. Older APKs don't have full-screen video support.
 - **The app shows "Connect to your server":** the server isn't running or the address is wrong. Start it, then tap **Connect**.
 - **A download in the Android app fails right away on an `http://` server:** use an `https://` address. Plain http works for a server on the same phone, but some phones restrict it for the system download manager.
 
 ## Project layout
 
 ```
-server.js             API: /api/search, /api/download, progress stream, file serving
+server.js             API: search, home feed, video details, related, channel, suggestions, downloads, progress stream, file serving
 public/               The web app (index.html, styles.css, app.js, service worker, Inter font)
 termux/               setup.sh, start.sh (run the server on Android) and get-apk.sh (build the APK)
 android/              Android app project (WebView shell, connect screen, download handling)
