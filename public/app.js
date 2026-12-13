@@ -23,6 +23,9 @@
   const CH_RE = /^UC[A-Za-z0-9_-]{22}$/;
   const thumbOf = (id) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
   const watchUrl = (id) => `https://www.youtube.com/watch?v=${id}`;
+  const IMG_OK = /^https:\/\/(yt3\.ggpht\.com|yt3\.googleusercontent\.com|lh3\.googleusercontent\.com)\//;
+  const hueOf = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
+  const shortUrl = (id) => `https://www.youtube.com/shorts/${id}`;
 
   function fmtAgo(iso) {
     const t = Date.parse(iso || '');
@@ -60,6 +63,12 @@
     subs: store.get('pw.subs', []),
     autoplay: store.get('pw.autoplay', true) !== false,
     search: { open: false, mode: 'typing', q: '', items: [], n: 0, ctl: null },
+    under: 'home', // the tab beneath Shorts
+    account: { configured: false, allowed: true, signedIn: false, profile: null }, // from the server
+    gsubs: (store.get('pw.gsubs', []) || []).filter((c) => c && /^UC[\w-]{22}$/.test(c.id)).slice(0, 100), // subscriptions read from the signed-in Google account (kept on this phone so the first screen already knows them)
+    catTouched: false,
+    local: store.get('pw.profile', null), // a name stored on this phone
+    signin: { stage: 'idle', token: 0, timer: 0, code: '', url: '', interval: 5 },
     watchOpen: false,
     mini: false,
     playing: false,
@@ -87,7 +96,10 @@
     autoplay: $('#autoplay'), wNext: $('#wNext'),
     spage: $('#spage'), q: $('#q'), field: $('#field'), sSuggest: $('#sSuggest'), sResults: $('#sResults'), sBody: $('#sBody'),
     scrim: $('#scrim'), sheet: $('#sheet'), grab: $('#grab'),
-    toasts: $('#toasts'), banners: $('#banners'), install: $('#install'), serverBtn: $('#serverBtn'),
+    toasts: $('#toasts'), banners: $('#banners'), installRow: $('#installRow'), serverRow: $('#serverRow'),
+    bg: $('.bg'), meBtn: $('#meBtn'), youCard: $('#youCard'), signin: $('#signin'), hisCount: $('#hisCount'),
+    forYou: $('#forYou'), chStrip: $('#chStrip'), shorts: $('#shorts'), shPager: $('#shPager'),
+    autoplay2: $('#autoplay2'), glassSwitch: $('#glassSwitch'),
   };
 
   const persistDownloads = () => store.set('pw.downloads', state.downloads.slice(0, 50));
@@ -116,7 +128,7 @@
 
   async function api(path, opts = {}) {
     const init = { signal: opts.signal, method: opts.method || 'GET' };
-    if (opts.body) { init.headers = { 'Content-Type': 'application/json' }; init.body = JSON.stringify(opts.body); }
+    if (init.method !== 'GET') { init.headers = { 'Content-Type': 'application/json', 'X-Pulsewave': '1' }; init.body = JSON.stringify(opts.body || {}); }
     const r = await fetch(path, init);
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Try again.'), { status: r.status });
@@ -126,20 +138,37 @@
     ? { title: "Can't reach the server", text: 'Check your connection and that the Pulsewave server is running.' }
     : { title, text: e.message });
 
-  function viHTML(it) {
+  function viHTML(it, compact) {
     const meta = [it.channel, fmtViews(it.views)].filter(Boolean).join(' · ');
-    return `<article class="vi">
-      <button class="vi-open" type="button" data-open="${it.id}" aria-label="Watch ${esc(it.title)}">
-        <span class="thumb"><img src="${esc(thumbOf(it.id))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"><span class="dur">${esc(it.durationText || '')}</span></span>
-        <span class="info"><span class="title">${esc(it.title)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</span>
-      </button>
-      <button class="ibtn flat vi-dl" type="button" data-dl="${it.id}" aria-label="Download ${esc(it.title)}">${icon('download')}</button>
+    const thumb = `<span class="thumb"><img src="${esc(thumbOf(it.id))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"><span class="dur">${esc(it.durationText || '')}</span></span>`;
+    const dl = `<button class="ibtn flat vi-dl" type="button" data-dl="${it.id}" aria-label="Download ${esc(it.title)}">${icon('download')}</button>`;
+    const label = `Watch ${esc(it.title)}`;
+    if (compact) {
+      return `<article class="vi">
+        <button class="vi-open" type="button" data-open="${it.id}" aria-label="${label}">${thumb}
+          <span class="info"><span class="title">${esc(it.title)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</span>
+        </button>${dl}
+      </article>`;
+    }
+    // full-width card, like YouTube: picture, then channel logo + title + download
+    const logo = it.channel
+      ? (it.channelId
+        ? `<button class="av-btn" type="button" data-ch="${it.channelId}" data-name="${esc(it.channel)}" aria-label="Open channel ${esc(it.channel)}">${avHTML(it.channelId, it.channel)}</button>`
+        : avHTML('', it.channel))
+      : '';
+    return `<article class="vi card">
+      <button class="vi-open" type="button" data-open="${it.id}" aria-label="${label}">${thumb}</button>
+      <div class="vi-row${logo ? '' : ' noav'}">${logo}
+        <div class="info" data-open="${it.id}"><span class="title">${esc(it.title)}</span>${meta ? `<span class="meta">${esc(meta)}</span>` : ''}</div>
+        ${dl.replace(' vi-dl', '')}
+      </div>
     </article>`;
   }
   function listHTML(items, { compact = false, still = false } = {}) {
     register(items);
-    return `<div class="list${compact ? ' compact' : ''}${still ? ' still' : ''}">${items.map(viHTML).join('')}</div>`;
+    return `<div class="list${compact ? ' compact' : ''}${still ? ' still' : ''}">${items.map((it) => viHTML(it, compact)).join('')}</div>`;
   }
+  const setHTML = (el, html) => { el.innerHTML = html; watchAvatars(el); };
   function skelHTML(n = 3, compact = false) {
     const row = '<div class="vi skel"><div class="vi-open"><span class="thumb"></span><span class="info"><span class="sk-line"></span><span class="sk-line short"></span></span></div></div>';
     return `<div class="list${compact ? ' compact' : ''}" aria-busy="true">${row.repeat(n)}</div>`;
@@ -169,74 +198,415 @@
     setTimeout(dismiss, action ? 5200 : 3600);
   }
 
+  /* ---------- channel logos ---------- */
+  // id -> { a: picture url ('' = none found), n: name, t: when }. Kept on this phone, looked up a couple at a time.
+  const AV = { cache: store.get('pw.avatars', {}), queue: [], active: 0, busy: new Set(), failed: new Set(), rowBudget: 24, saveT: 0 };
+  const AV_TTL = 30 * 864e5;
+  const avatarUrl = (id) => { const c = AV.cache[id]; return c && c.a && IMG_OK.test(c.a) ? c.a : ''; };
+  function avHTML(id, name, cls = '') {
+    const url = id ? avatarUrl(id) : '';
+    return `<span class="av ${cls}" style="--h:${hueOf(id || name || '?')}"${id ? ` data-av="${id}"` : ''}>${esc(firstChar(name))}${url ? `<img src="${esc(url)}" alt="" referrerpolicy="no-referrer" decoding="async">` : ''}</span>`;
+  }
+  function paintAvatar(id) {
+    const url = avatarUrl(id);
+    if (!url) return;
+    $$(`.av[data-av="${id}"]`).forEach((el) => {
+      if ($('img', el)) return;
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      img.decoding = 'async';
+      el.appendChild(img);
+    });
+  }
+  function saveAvatars() {
+    const keys = Object.keys(AV.cache);
+    if (keys.length > 200) keys.sort((a, b) => AV.cache[a].t - AV.cache[b].t).slice(0, keys.length - 200).forEach((k) => delete AV.cache[k]);
+    store.set('pw.avatars', AV.cache);
+  }
+  function putAvatar(id, url, name) {
+    if (!CH_RE.test(id || '')) return;
+    AV.cache[id] = { a: IMG_OK.test(url || '') ? url : '', n: name || (AV.cache[id] && AV.cache[id].n) || '', t: Date.now() };
+    clearTimeout(AV.saveT);
+    AV.saveT = setTimeout(saveAvatars, 800);
+    paintAvatar(id);
+  }
+  function wantAvatar(id, prio = false) {
+    if (!CH_RE.test(id || '')) return;
+    const c = AV.cache[id];
+    if (c && Date.now() - c.t < (c.a ? AV_TTL : 864e5)) return;
+    if (AV.failed.has(id) || AV.busy.has(id) || AV.queue.includes(id)) return;
+    if (prio) AV.queue.unshift(id);
+    else if (AV.rowBudget-- > 0) AV.queue.push(id);
+    else return;
+    pumpAvatars();
+  }
+  function pumpAvatars() {
+    while (AV.active < 2 && AV.queue.length) {
+      const id = AV.queue.shift();
+      AV.active++;
+      AV.busy.add(id);
+      api(`/api/avatar/${id}`)
+        .then((d) => putAvatar(id, d.avatar, d.name))
+        .catch(() => AV.failed.add(id))
+        .finally(() => { AV.active--; AV.busy.delete(id); pumpAvatars(); });
+    }
+  }
+  // rows ask for a logo only when they scroll into view
+  const avWatcher = 'IntersectionObserver' in window
+    ? new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (!e.isIntersecting) return;
+        avWatcher.unobserve(e.target);
+        wantAvatar(e.target.dataset.av);
+      });
+    }, { rootMargin: '200px' })
+    : null;
+  function watchAvatars(root) {
+    $$('.av[data-av]', root).forEach((el) => {
+      if ($('img', el)) return;
+      if (avWatcher) avWatcher.observe(el); else wantAvatar(el.dataset.av);
+    });
+  }
+  function seedAvatars(list) {
+    list.forEach((c) => { if (CH_RE.test(c.id) && c.avatar && IMG_OK.test(c.avatar)) putAvatar(c.id, c.avatar, c.name); });
+  }
+
+  /* ---------- "you": Google account or a profile on this phone ---------- */
+  function me() {
+    const a = state.account;
+    if (a.signedIn && a.profile) return { kind: 'google', name: a.profile.name || 'Google account', avatar: a.profile.avatar || '' };
+    if (state.local && state.local.name) return { kind: 'local', name: state.local.name, avatar: '' };
+    return { kind: 'none', name: '', avatar: '' };
+  }
+  function meInner() {
+    const m = me();
+    if (m.kind === 'none') return icon('user');
+    const img = m.avatar && IMG_OK.test(m.avatar) ? `<img src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer" decoding="async">` : '';
+    return esc(firstChar(m.name)) + img;
+  }
+  const meAvHTML = (cls = '') => `<span class="av me ${cls}" data-me>${meInner()}</span>`;
+  function paintMe() {
+    $$('[data-me]').forEach((el) => { el.innerHTML = meInner(); });
+    const m = me();
+    els.meBtn.setAttribute('aria-label', m.name ? `You (${m.name})` : 'You');
+  }
+  const allSubs = () => {
+    const ids = new Set(state.subs.map((s) => s.id));
+    return [...state.subs, ...state.gsubs.filter((g) => !ids.has(g.id))];
+  };
+  const isSubbed = (id) => allSubs().some((s) => s.id === id);
+
+  function renderYou() {
+    const m = me();
+    const a = state.account;
+    const S = state.signin;
+    const canGoogle = a.configured && a.allowed;
+    const busy = S.stage === 'starting' || S.stage === 'code';
+    const googleBtn = canGoogle
+      ? `<button class="btn primary wide" type="button" data-sign="in"${busy ? ' disabled' : ''}>Sign in with Google</button>`
+      : a.configured
+        ? '<p class="you-note">Google sign-in only works on the phone that runs the server.</p>'
+        : '<button class="btn wide" type="button" data-sign="help">Set up Google sign-in</button>';
+    let title; let sub; let actions;
+    if (m.kind === 'google') {
+      title = m.name;
+      sub = 'Signed in with Google';
+      actions = `<button class="btn wide" type="button" data-sign="out">${icon('log-out', 'sm')}Sign out</button>`;
+    } else if (m.kind === 'local') {
+      title = m.name;
+      sub = 'Profile on this phone';
+      actions = `${googleBtn}<button class="btn wide" type="button" data-sign="out">Remove profile</button>`;
+    } else {
+      title = 'Guest';
+      sub = canGoogle ? 'Sign in to bring your YouTube subscriptions here.' : 'Add your name below, or set up Google sign-in.';
+      actions = `${googleBtn}<form class="you-name" id="nameForm"><div class="field"><label class="sr" for="nameIn">Your name</label><input id="nameIn" maxlength="40" placeholder="Your name" autocomplete="name" enterkeyhint="done"><button class="go" type="submit">Save</button></div></form>`;
+    }
+    els.youCard.innerHTML = `${meAvHTML('xl')}<div class="you-text"><h2>${esc(title)}</h2><p>${esc(sub)}</p></div><div class="you-actions">${actions}</div>`;
+    const n = state.history.length;
+    els.hisCount.textContent = n ? `${n} video${n === 1 ? '' : 's'}` : 'Nothing watched yet';
+    renderSignin();
+  }
+
+  function renderSignin() {
+    const S = state.signin;
+    els.signin.hidden = S.stage === 'idle';
+    if (S.stage === 'idle') { els.signin.innerHTML = ''; return; }
+    if (S.stage === 'help') {
+      els.signin.innerHTML = `<h3>Set up Google sign-in</h3>
+        <p>Pulsewave needs its own free Google client ID before you can sign in. It takes about five minutes, once.</p>
+        <ol class="steps">
+          <li><span>At console.cloud.google.com, create a project and turn on <b>YouTube Data API v3</b>.</span></li>
+          <li><span>Set up the consent screen, add your Google account as a test user, then create an OAuth client of type <b>TVs and Limited Input devices</b>.</span></li>
+          <li><span>Put the two keys in a file named <code>.env</code> next to <code>server.js</code>, then restart the server.</span></li>
+        </ol>
+        <p class="small">The README has the exact lines to paste. Until then you can use a profile on this phone.</p>
+        <button class="btn text" type="button" data-sign="cancel">Close</button>`;
+    } else if (S.stage === 'starting') {
+      els.signin.innerHTML = '<h3>Sign in with Google</h3><p>Asking Google for a sign-in code…</p>';
+    } else if (S.stage === 'code') {
+      els.signin.innerHTML = `<h3>Sign in with Google</h3>
+        <ol class="steps">
+          <li><span>Copy this code.</span></li>
+          <li><span>Open Google's sign-in page and paste it.</span></li>
+          <li><span>Approve read-only access, then come back. Pulsewave signs in by itself.</span></li>
+        </ol>
+        <div class="code"><span id="codeText">${esc(S.code)}</span><button class="ibtn" type="button" data-sign="copy" aria-label="Copy code">${icon('copy')}</button></div>
+        <a class="btn primary" href="${esc(S.url)}" target="_blank" rel="noopener">${icon('external', 'sm')}Open Google</a>
+        <button class="btn text" type="button" data-sign="cancel">Cancel</button>`;
+    }
+  }
+  function resetSignin() {
+    const S = state.signin;
+    clearTimeout(S.timer);
+    S.token++;
+    S.stage = 'idle';
+    S.timer = 0;
+    renderYou();
+  }
+  async function startSignin() {
+    const S = state.signin;
+    if (S.stage === 'starting' || S.stage === 'code') return;
+    S.stage = 'starting';
+    const token = ++S.token;
+    renderYou();
+    try {
+      const d = await api('/api/account/start', { method: 'POST' });
+      if (S.token !== token) return;
+      S.stage = 'code';
+      S.code = d.userCode;
+      S.url = /^https:\/\/(www\.)?google\.com\//.test(d.verificationUrl) ? d.verificationUrl : 'https://www.google.com/device';
+      S.interval = Math.max(3, Number(d.interval) || 5);
+      renderYou();
+      S.timer = setTimeout(() => pollSignin(token), S.interval * 1000);
+    } catch (e) {
+      if (S.token !== token) return;
+      toast(errInfo(e, 'Sign-in failed').text, 'bad');
+      resetSignin();
+    }
+  }
+  async function pollSignin(token) {
+    const S = state.signin;
+    if (S.token !== token || S.stage !== 'code') return;
+    try {
+      const d = await api('/api/account/poll', { method: 'POST' });
+      if (S.token !== token) return;
+      if (d.status === 'done') { onSignedIn(d.profile); return; }
+      if (d.status === 'denied') { toast('Sign-in was cancelled in Google.', 'bad'); resetSignin(); return; }
+      if (d.status === 'expired' || d.status === 'none') { toast('That code expired. Start again.', 'bad'); resetSignin(); return; }
+    } catch (e) {
+      if (S.token !== token) return;
+      if (!(e instanceof TypeError)) { toast(e.message, 'bad'); resetSignin(); return; } // a dropped connection is retried
+    }
+    S.timer = setTimeout(() => pollSignin(token), S.interval * 1000);
+  }
+  function onSignedIn(profile) {
+    Object.assign(state.account, { signedIn: true, profile: profile || { name: '', avatar: '' } });
+    resetSignin();
+    paintMe();
+    toast(`Signed in${state.account.profile.name ? ` as ${state.account.profile.name}` : ''}.`, 'ok');
+    loadGoogleSubs();
+  }
+  async function signOut() {
+    const m = me();
+    if (m.kind === 'google') {
+      try { await api('/api/account/logout', { method: 'POST' }); } catch { /* signed out here either way */ }
+      Object.assign(state.account, { signedIn: false, profile: null });
+      setGsubs([]);
+    } else {
+      state.local = null;
+      store.set('pw.profile', null);
+    }
+    paintMe();
+    renderYou();
+    refreshSignals();
+    toast(m.kind === 'local' ? 'Profile removed.' : 'Signed out.', 'info');
+  }
+  // keeps the Google channels in memory and on this phone; a changed list makes "For you" start over
+  function setGsubs(list) {
+    const before = state.gsubs.map((c) => c.id).join();
+    state.gsubs = list;
+    store.set('pw.gsubs', list.slice(0, 100).map((c) => ({ id: c.id, name: c.name, avatar: c.avatar || '' })));
+    if (list.length && !state.catTouched && state.cat === 'all') { state.cat = 'foryou'; renderCats(); loadFeed('foryou'); }
+    if (before !== list.map((c) => c.id).join()) {
+      const f = feeds.foryou;
+      if (f) { f.at = 0; if (state.cat === 'foryou' && !f.loading) loadFeed('foryou'); }
+    }
+  }
+  async function loadGoogleSubs() {
+    if (!state.account.signedIn) { setGsubs([]); refreshSignals(); return; }
+    try {
+      const d = await api('/api/account/subscriptions');
+      setGsubs((d.items || []).filter((c) => CH_RE.test(c.id)));
+      seedAvatars(state.gsubs);
+    } catch (e) {
+      if (e.status === 401) {
+        Object.assign(state.account, { signedIn: false, profile: null });
+        setGsubs([]);
+        paintMe();
+        renderYou();
+        toast('Your Google sign-in ran out. Sign in again.', 'bad');
+      } else if (!(e instanceof TypeError)) {
+        toast(e.message, 'bad');
+      }
+    }
+    refreshSignals();
+  }
+  async function loadAccount() {
+    try {
+      const d = await api('/api/account');
+      Object.assign(state.account, { configured: !!d.configured, allowed: d.allowed !== false, signedIn: !!d.signedIn, profile: d.profile || null });
+    } catch { /* offline: the You tab still works with a local profile */ }
+    paintMe();
+    renderYou();
+    if (state.account.signedIn) loadGoogleSubs();
+    else if (state.gsubs.length) { setGsubs([]); refreshSignals(); }
+  }
+  // what the app knows about you changed: refresh everything that depends on subscriptions
+  function refreshSignals() {
+    renderCats();
+    renderSubsStrip();
+    if (state.view === 'subs') loadSubs();
+    renderChStrip();
+    renderYou();
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const t = document.createElement('textarea');
+      t.value = text;
+      t.setAttribute('readonly', '');
+      t.style.position = 'fixed';
+      t.style.opacity = '0';
+      document.body.appendChild(t);
+      t.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch { /* nothing else to try */ }
+      t.remove();
+      return ok;
+    }
+  }
+  async function shareLink(title, url) {
+    if (navigator.share) {
+      try { await navigator.share({ title, url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const copied = await copyText(url);
+    toast(copied ? 'Link copied.' : 'Could not copy the link.', copied ? 'ok' : 'bad');
+  }
+
   /* ---------- screens (tabs) ---------- */
   let swapTimer = 0;
+  // Shorts is a full-screen layer over whichever tab you came from, so "the section on screen" is remembered in state.under
+  const shownSection = () => (state.view === 'shorts' ? state.under : state.view);
   function updateNav() {
-    const cur = state.view === 'channel' ? state.channelFrom : state.view;
+    const base = state.view === 'channel' ? state.channelFrom : state.view;
+    const cur = base === 'history' ? 'you' : base;
     $$('button[data-view]', els.nav).forEach((b) => b.setAttribute('aria-current', b.dataset.view === cur ? 'page' : 'false'));
   }
-  function showView(name) {
-    if (state.view === name) return;
-    const from = $(`#view-${state.view}`);
-    state.view = name;
-    updateNav();
+  function swapSections(fromName, toName) {
+    const from = $(`#view-${fromName}`);
     from.classList.remove('is-active');
     from.classList.add('is-leaving');
     clearTimeout(swapTimer);
     swapTimer = setTimeout(() => {
+      const cur = shownSection();
       $$('.view').forEach((v) => {
-        if (v.id !== `view-${state.view}`) { v.hidden = true; v.classList.remove('is-active', 'is-leaving'); }
+        if (v.id !== `view-${cur}`) { v.hidden = true; v.classList.remove('is-active', 'is-leaving'); }
       });
-      const to = $(`#view-${state.view}`);
+      const to = $(`#view-${cur}`);
       to.hidden = false;
       window.scrollTo(0, 0);
       requestAnimationFrame(() => requestAnimationFrame(() => to.classList.add('is-active')));
       swapTimer = 0;
     }, reduce ? 0 : 150);
-    if (name === 'home') loadFeed(state.cat);
-    if (name === 'subs') loadSubs();
-    if (name === 'history') renderHistory();
-    if (name === 'downloads') renderDownloads();
   }
-  // from anywhere (watch page, search) to a tab
+  function showView(name) {
+    if (state.view === name) return;
+    const prev = state.view;
+    const fromSec = shownSection();
+    state.view = name;
+    if (name === 'shorts') state.under = fromSec;
+    const toSec = shownSection();
+    updateNav();
+    if (prev === 'shorts') SH.scrollTop = els.shPager.scrollTop;
+    syncChrome();
+    if (prev === 'shorts' && name !== 'shorts') leaveShorts();
+    if (name === 'shorts') enterShorts();
+    if (fromSec === toSec) return;
+    swapSections(fromSec, toSec);
+    if (toSec === 'home') loadFeed(state.cat);
+    if (toSec === 'subs') loadSubs();
+    if (toSec === 'history') renderHistory();
+    if (toSec === 'downloads') renderDownloads();
+    if (toSec === 'you') renderYou();
+  }
+  // from anywhere (watch page, search, Shorts) to a tab
   function goView(name) {
     if (state.search.open) closeSearch();
     if (state.watchOpen && !state.mini) minimizeWatch();
-    if (state.view === name && name !== 'channel') { window.scrollTo(0, 0); return; }
+    if (name === 'shorts' && state.watchOpen) closeWatch(); // the Shorts player and the video player never play together
+    if (state.view === name && name !== 'channel') { if (name !== 'shorts') window.scrollTo(0, 0); return; }
     showView(name);
   }
   $$('button[data-view]', els.nav).forEach((b) => b.addEventListener('click', () => goView(b.dataset.view)));
   $('#goHome').addEventListener('click', () => goView('home'));
   $('#subsGo').addEventListener('click', () => goView('home'));
   $('#hisGo').addEventListener('click', () => goView('home'));
+  $('#hisBack').addEventListener('click', () => showView('you'));
+  $('#goHistory').addEventListener('click', () => showView('history'));
+  $('#meBtn').addEventListener('click', () => goView('you'));
   $('#logo').addEventListener('click', (e) => { e.preventDefault(); goView('home'); });
 
+  // the liquid background drifts a little as you scroll (never on its own)
+  let driftFrame = 0;
+  addEventListener('scroll', () => {
+    if (driftFrame || document.documentElement.dataset.glass === 'off') return;
+    driftFrame = requestAnimationFrame(() => {
+      driftFrame = 0;
+      els.bg.style.setProperty('--p', (1 - Math.exp(-scrollY / 1400)).toFixed(3));
+    });
+  }, { passive: true });
+
   /* ---------- home feed ---------- */
+  const hasSignals = () => state.history.length > 0 || allSubs().length > 0;
+  const catList = () => (hasSignals() ? [['foryou', 'For you'], ...CATS] : CATS);
   function renderCats() {
-    els.cats.innerHTML = CATS.map(([k, label]) => `<button class="cat" type="button" data-cat="${k}" aria-pressed="${k === state.cat}">${label}</button>`).join('');
+    let switched = false;
+    if (state.cat === 'foryou' && !hasSignals()) { state.cat = 'all'; switched = true; }
+    els.cats.innerHTML = catList().map(([k, label]) => `<button class="cat" type="button" data-cat="${k}" aria-pressed="${k === state.cat}">${label}</button>`).join('');
+    if (switched && shownSection() === 'home') loadFeed(state.cat);
   }
   function paintFeed() {
     const f = feeds[state.cat];
-    if (!f || (f.loading && !f.items.length)) { els.feed.innerHTML = skelHTML(3); return; }
-    if (f.error && !f.items.length) { els.feed.innerHTML = stateHTML('alert', f.error.title, f.error.text, 'data-feed-retry'); return; }
-    if (!f.items.length) { els.feed.innerHTML = stateHTML('film', 'No videos found', 'Try another category.', 'data-feed-retry'); return; }
-    const more = f.n < 48
+    if (!f || (f.loading && !f.items.length)) { els.feed.innerHTML = skelHTML(3); renderChStrip(); return; }
+    if (f.error && !f.items.length) { els.feed.innerHTML = stateHTML('alert', f.error.title, f.error.text, 'data-feed-retry'); renderChStrip(); return; }
+    if (!f.items.length) { els.feed.innerHTML = stateHTML('film', 'No videos found', 'Try another category.', 'data-feed-retry'); renderChStrip(); return; }
+    const more = f.n < 48 && state.cat !== 'foryou'
       ? `<button class="btn wide more" type="button" data-feed-more${f.loading ? ' disabled' : ''}>${f.loading ? 'Loading…' : 'Show more'}</button>`
       : '';
-    els.feed.innerHTML = listHTML(f.items, { still: f.painted }) + more;
+    setHTML(els.feed, listHTML(f.items, { still: f.painted }) + more);
     f.painted = true;
+    renderChStrip();
   }
   async function loadFeed(cat = state.cat, more = false) {
     const f = feeds[cat] || (feeds[cat] = { items: [], n: 0, at: 0, loading: false, error: null, painted: false });
     if (f.loading) { if (cat === state.cat) paintFeed(); return; }
     if (!more && f.items.length && Date.now() - f.at < 10 * 60 * 1000) { if (cat === state.cat) paintFeed(); return; }
-    const n = more ? Math.min(f.n + 12, 48) : 18;
+    const n = cat === 'foryou' ? 30 : more ? Math.min(f.n + 12, 48) : 18;
     f.loading = true;
     f.error = null;
     if (cat === state.cat) paintFeed();
     try {
-      const d = await api(`/api/feed?cat=${encodeURIComponent(cat)}&n=${n}`);
-      f.items = d.items || [];
+      if (cat === 'foryou') {
+        f.items = await buildForYou((items) => { f.items = items; if (cat === state.cat) paintFeed(); });
+      } else {
+        const d = await api(`/api/feed?cat=${encodeURIComponent(cat)}&n=${n}`);
+        f.items = d.items || [];
+      }
       f.n = n;
       f.at = Date.now();
     } catch (e) {
@@ -248,10 +618,75 @@
     }
   }
   function setCat(cat) {
+    state.catTouched = true;
     if (cat === state.cat) return;
     state.cat = cat;
     renderCats();
     loadFeed(cat);
+  }
+
+  // "For you": new videos from your channels, more like what you watched lately, and the general feed as a top-up.
+  // Pieces show up as they arrive, so the page is never empty for long.
+  async function buildForYou(onUpdate) {
+    const watched = new Set(state.history.map((h) => h.id));
+    const lists = { subs: [], rel: [], gen: [] };
+    const merge = () => {
+      const all = [...lists.subs, ...lists.rel, lists.gen];
+      const seen = new Set();
+      const out = [];
+      for (let i = 0; i < 8; i++) {
+        for (const l of all) {
+          const it = l[i];
+          if (it && !seen.has(it.id) && !watched.has(it.id)) { seen.add(it.id); out.push(it); }
+        }
+      }
+      return out.slice(0, 30);
+    };
+    const tick = () => { const m = merge(); if (m.length) onUpdate(m); };
+    const picks = allSubs().slice(0, 12).sort(() => Math.random() - 0.5).slice(0, 4);
+    const jobs = [
+      api('/api/feed?cat=all&n=18').then((d) => { lists.gen = d.items || []; tick(); }),
+      ...state.history.slice(0, 2).map((h) => api(`/api/related?id=${h.id}&q=${encodeURIComponent(h.title)}`)
+        .then((d) => { lists.rel.push((d.items || []).slice(0, 8)); tick(); })),
+      (async () => {
+        for (let i = 0; i < picks.length; i += 2) {
+          const batch = await Promise.allSettled(picks.slice(i, i + 2).map((s) => fetchChannel(s.id, 5)));
+          batch.forEach((r) => { if (r.status === 'fulfilled') lists.subs.push(r.value.items.slice(0, 4)); });
+          tick();
+        }
+      })(),
+    ];
+    const res = await Promise.allSettled(jobs);
+    const items = merge();
+    if (!items.length) {
+      const bad = res.find((r) => r.status === 'rejected');
+      throw bad ? bad.reason : new Error('No videos found.');
+    }
+    return items;
+  }
+
+  // "Channels for you": logos of channels behind what you watched and what is on the page (not subscribed yet)
+  function suggestChannels() {
+    const have = new Set(allSubs().map((s) => s.id));
+    const seen = new Set();
+    const out = [];
+    const add = (id, name) => {
+      if (CH_RE.test(id || '') && name && !have.has(id) && !seen.has(id)) { seen.add(id); out.push({ id, name }); }
+    };
+    state.history.slice(0, 8).forEach((h) => add(h.channelId, h.channel));
+    [feeds[state.cat], feeds.all].forEach((f) => ((f && f.items) || []).forEach((it) => add(it.channelId, it.channel)));
+    return out.slice(0, 12);
+  }
+  function renderChStrip() {
+    const list = suggestChannels();
+    els.forYou.hidden = !list.length;
+    if (!list.length) { els.chStrip.dataset.sig = ''; return; }
+    const sig = list.map((c) => c.id).join();
+    if (els.chStrip.dataset.sig === sig) return; // same logos: keep the scroll position
+    els.chStrip.dataset.sig = sig;
+    els.chStrip.innerHTML = `<button class="sub-ch" type="button" data-go="you" aria-label="You">${meAvHTML()}<span>You</span></button>`
+      + list.map((c) => `<button class="sub-ch" type="button" data-ch="${c.id}" data-name="${esc(c.name)}">${avHTML(c.id, c.name)}<span>${esc(c.name)}</span></button>`).join('');
+    list.slice(0, 10).forEach((c) => wantAvatar(c.id, true));
   }
 
   /* ---------- search ---------- */
@@ -391,7 +826,7 @@
       return;
     }
     const more = S.n < 50 ? '<button class="btn wide more" type="button" data-search-more>Show more</button>' : '';
-    els.sResults.innerHTML = `<p class="res-head">${S.items.length} results for <b>${esc(S.q)}</b></p>${listHTML(S.items, { still })}${more}`;
+    setHTML(els.sResults, `<p class="res-head">${S.items.length} results for <b>${esc(S.q)}</b></p>${listHTML(S.items, { still })}${more}`);
   }
 
   $('#sform').addEventListener('submit', (e) => { e.preventDefault(); runSearch(els.q.value); });
@@ -412,8 +847,10 @@
 
   /* ---------- history ---------- */
   function addHistory(item) {
+    const had = hasSignals();
     state.history = [slim(item), ...state.history.filter((h) => h.id !== item.id)].slice(0, 60);
     store.set('pw.history', state.history);
+    if (!had) renderCats(); // the "For you" chip appears once there is something to base it on
   }
   function renderHistory() {
     const has = state.history.length > 0;
@@ -425,6 +862,8 @@
     state.history = [];
     store.set('pw.history', []);
     renderHistory();
+    renderCats();
+    renderChStrip();
     toast('History cleared.', 'info');
   });
 
@@ -436,22 +875,37 @@
     if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data;
     const data = await api(`/api/channel/${id}?n=${n}`);
     chCache.set(key, { at: Date.now(), data });
+    if (data && data.id) putAvatar(data.id, data.avatar || '', data.name || '');
     return data;
   }
-  const isSubbed = (id) => state.subs.some((s) => s.id === id);
+  function paintSubButtons() {
+    $$('[data-sub]').forEach((b) => {
+      if (b.closest('#chHead')) return;
+      const subbed = isSubbed(b.dataset.sub);
+      b.textContent = subbed ? 'Subscribed' : 'Subscribe';
+      b.classList.toggle('primary', !subbed);
+    });
+  }
   function toggleSub(id, name) {
     if (!CH_RE.test(id)) return;
     const label = name || 'this channel';
-    if (isSubbed(id)) {
+    if (state.subs.some((s) => s.id === id)) {
       state.subs = state.subs.filter((s) => s.id !== id);
       toast(`Unsubscribed from ${label}.`, 'info');
+    } else if (state.gsubs.some((g) => g.id === id)) {
+      toast('You subscribed to this on YouTube. Change it there.', 'info');
+      return;
     } else {
       state.subs = [{ id, name: name || '' }, ...state.subs].slice(0, 40);
       toast(`Subscribed to ${label}.`, 'ok');
     }
     store.set('pw.subs', state.subs);
     paintSub();
+    paintSubButtons();
     if (state.view === 'channel') paintChHead();
+    renderCats();
+    renderSubsStrip();
+    renderChStrip();
     if (state.view === 'subs') loadSubs();
   }
 
@@ -461,9 +915,10 @@
     if (!chState) return;
     const { id, name } = chState;
     const subbed = isSubbed(id);
-    els.chHead.innerHTML = `<span class="av" aria-hidden="true">${esc(firstChar(name))}</span>
+    els.chHead.innerHTML = `${avHTML(id, name, 'lg')}
       <div class="ch-text"><h2>${esc(name || 'Channel')}</h2><p>${subbed ? 'You are subscribed' : 'Newest videos'}</p></div>
       <button class="btn${subbed ? '' : ' primary'}" type="button" data-sub="${id}" data-name="${esc(name)}">${subbed ? 'Subscribed' : 'Subscribe'}</button>`;
+    wantAvatar(id, true);
   }
   async function openChannel(id, name = '') {
     if (!CH_RE.test(id)) return;
@@ -480,9 +935,8 @@
       if (token !== chToken) return;
       chState.name = d.name || name;
       paintChHead();
-      els.chList.innerHTML = d.items.length
-        ? listHTML(d.items)
-        : stateHTML('film', 'No videos here', 'This channel has no public videos.');
+      if (d.items.length) setHTML(els.chList, listHTML(d.items));
+      else els.chList.innerHTML = stateHTML('film', 'No videos here', 'This channel has no public videos.');
     } catch (e) {
       if (token !== chToken) return;
       const info = errInfo(e, "Couldn't load this channel");
@@ -493,9 +947,13 @@
 
   let subsToken = 0;
   function renderSubsStrip() {
-    els.subsStrip.hidden = !state.subs.length;
-    els.subsStrip.innerHTML = state.subs.map((s) =>
-      `<button class="sub-ch" type="button" data-ch="${s.id}" data-name="${esc(s.name)}"><span class="av" aria-hidden="true">${esc(firstChar(s.name))}</span><span>${esc(s.name || 'Channel')}</span></button>`).join('');
+    const subs = allSubs().slice(0, 40);
+    els.subsStrip.hidden = !subs.length;
+    els.subsStrip.innerHTML = subs.length
+      ? `<button class="sub-ch" type="button" data-go="you" aria-label="You">${meAvHTML()}<span>You</span></button>`
+        + subs.map((s) => `<button class="sub-ch" type="button" data-ch="${s.id}" data-name="${esc(s.name)}">${avHTML(s.id, s.name)}<span>${esc(s.name || 'Channel')}</span></button>`).join('')
+      : '';
+    subs.slice(0, 14).forEach((s) => wantAvatar(s.id, true));
   }
   function paintSubsFeed(lists, done) {
     const items = [];
@@ -510,15 +968,15 @@
       els.subsFeed.innerHTML = done ? stateHTML('film', 'No videos to show', "We couldn't load videos for your channels. Try again in a moment.", 'data-subs-retry') : skelHTML(3);
       return;
     }
-    els.subsFeed.innerHTML = listHTML(items, { still: true });
+    setHTML(els.subsFeed, listHTML(items, { still: true }));
   }
   async function loadSubs() {
     renderSubsStrip();
-    const has = state.subs.length > 0;
-    els.subsEmpty.hidden = has;
-    if (!has) { els.subsFeed.innerHTML = ''; return; }
+    const subs = allSubs();
+    els.subsEmpty.hidden = subs.length > 0;
+    if (!subs.length) { els.subsFeed.innerHTML = ''; return; }
     const token = ++subsToken;
-    const picks = state.subs.slice(0, 8);
+    const picks = subs.slice(0, 8);
     const lists = [];
     els.subsFeed.innerHTML = skelHTML(3);
     for (let i = 0; i < picks.length; i += 2) {
@@ -544,7 +1002,8 @@
     els.wMeta.textContent = parts.filter(Boolean).join(' · ');
     els.mTitle.textContent = it.title;
     els.mMeta.textContent = channel;
-    els.wAv.textContent = firstChar(channel);
+    els.wAv.innerHTML = avHTML(chIdNow(), channel);
+    wantAvatar(chIdNow(), true);
     els.wChName.textContent = channel || 'Channel';
     els.wChSub.textContent = info ? fmtSubs(info.subscribers) : '';
     els.wYt.href = watchUrl(it.id);
@@ -605,7 +1064,11 @@
     document.body.classList.toggle('has-mini', state.watchOpen && state.mini);
     document.body.classList.toggle('searching', state.search.open);
     document.body.classList.toggle('lock', modal || !!state.sheet);
-    els.app.inert = modal;
+    const inShorts = state.view === 'shorts';
+    document.body.classList.toggle('in-shorts', inShorts);
+    els.shorts.hidden = !inShorts;
+    els.shorts.inert = !inShorts || modal;
+    els.app.inert = modal || inShorts;
     els.nav.inert = modal;
     els.watch.inert = !state.watchOpen || state.search.open;
     els.spage.inert = !state.search.open;
@@ -621,6 +1084,7 @@
   function openWatch(raw) {
     if (!raw || !ID_RE.test(raw.id)) return;
     if (state.search.open) closeSearch();
+    if (state.view === 'shorts') showView(state.under === 'shorts' ? 'home' : state.under);
     if (W && W.item.id === raw.id) { expandWatch(); return; }
     const item = slim(raw);
     W = { item, info: null, next: [], token: ++watchToken };
@@ -699,10 +1163,11 @@
     autoplay: '1', playsinline: '1', rel: '0', modestbranding: '1', enablejsapi: '1', fs: '1', iv_load_policy: '3', origin: location.origin,
   })}`;
 
-  function post(msg) {
-    if (!player) return;
-    try { player.frame.contentWindow.postMessage(JSON.stringify(msg), YT_ORIGIN); } catch { /* frame not ready */ }
+  function postTo(target, msg) {
+    if (!target) return;
+    try { target.frame.contentWindow.postMessage(JSON.stringify(msg), YT_ORIGIN); } catch { /* frame not ready */ }
   }
+  const post = (msg) => postTo(player, msg);
   function mountPlayer(id) {
     unmountPlayer();
     els.wErr.hidden = true;
@@ -743,14 +1208,23 @@
     paintMiniControls();
   }
   addEventListener('message', (e) => {
-    if (!player || e.source !== player.frame.contentWindow) return;
+    const which = player && e.source === player.frame.contentWindow ? 'watch'
+      : SH.frame && e.source === SH.frame.frame.contentWindow ? 'short' : '';
+    if (!which) return;
     let d = e.data;
     if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
     if (!d || typeof d !== 'object') return;
-    player.gotMsg = true;
-    if (d.event === 'onStateChange' && typeof d.info === 'number') setPlayerState(d.info);
-    else if (d.event === 'infoDelivery' && d.info && typeof d.info.playerState === 'number') setPlayerState(d.info.playerState);
-    else if (d.event === 'onError') showPlayerError(d.info);
+    const st = d.event === 'onStateChange' && typeof d.info === 'number' ? d.info
+      : d.event === 'infoDelivery' && d.info && typeof d.info.playerState === 'number' ? d.info.playerState : null;
+    if (which === 'watch') {
+      player.gotMsg = true;
+      if (st !== null) setPlayerState(st);
+      else if (d.event === 'onError') showPlayerError(d.info);
+    } else {
+      SH.frame.gotMsg = true;
+      if (st !== null) { SH.playing = st === 1 || st === 3; paintShortState(); }
+      else if (d.event === 'onError') { toast("This Short can't be played here.", 'bad'); nextShort(); }
+    }
   });
 
   $('#wMin').addEventListener('click', minimizeWatch);
@@ -768,12 +1242,10 @@
     els.wMore.setAttribute('aria-expanded', String(open));
     els.wMore.textContent = open ? 'Less' : 'More';
   });
-  els.autoplay.addEventListener('click', () => {
-    state.autoplay = !state.autoplay;
-    store.set('pw.autoplay', state.autoplay);
-    els.autoplay.setAttribute('aria-checked', String(state.autoplay));
-  });
-  els.autoplay.setAttribute('aria-checked', String(state.autoplay));
+  const paintAutoplay = () => [els.autoplay, els.autoplay2].forEach((b) => b.setAttribute('aria-checked', String(state.autoplay)));
+  const toggleAutoplay = () => { state.autoplay = !state.autoplay; store.set('pw.autoplay', state.autoplay); paintAutoplay(); };
+  els.autoplay.addEventListener('click', toggleAutoplay);
+  els.autoplay2.addEventListener('click', toggleAutoplay);
   els.wSub.addEventListener('click', () => toggleSub(chIdNow(), chNameNow()));
   const openWatchChannel = () => { const id = chIdNow(); if (id) openChannel(id, chNameNow()); };
   els.wAv.addEventListener('click', openWatchChannel);
@@ -783,27 +1255,158 @@
     if (els.wDl.dataset.state) { goView('downloads'); return; }
     openSheet(W.item);
   });
-  $('#wShare').addEventListener('click', async () => {
-    if (!W) return;
-    const url = watchUrl(W.item.id);
-    if (navigator.share) {
-      try { await navigator.share({ title: W.item.title, url }); return; } catch (e) { if (e.name === 'AbortError') return; }
-    }
+  $('#wShare').addEventListener('click', () => { if (W) shareLink(W.item.title, watchUrl(W.item.id)); });
+
+  /* ---------- Shorts ---------- */
+  // YouTube has no public Shorts feed, so these come from searches for short videos (see README).
+  // Only the Short on screen has a player; the others show their picture.
+  const SH = { items: [], seen: new Set(), p: Math.floor(Math.random() * 15), loading: false, active: -1, frame: null, playing: false, mountT: 0, io: null, scrollTop: 0, interestN: 0 };
+  const SH_MAX = 120;
+  const shortEmbed = (id) => `${YT_ORIGIN}/embed/${id}?${new URLSearchParams({
+    autoplay: '1', playsinline: '1', controls: '0', loop: '1', playlist: id, rel: '0', modestbranding: '1', enablejsapi: '1',
+    fs: '0', iv_load_policy: '3', disablekb: '1', origin: location.origin,
+  })}`;
+
+  // something you care about, to search Shorts for: recent searches, channels you follow or watched
+  function interestQuery() {
+    const pool = [
+      ...state.recent.slice(0, 3),
+      ...allSubs().slice(0, 4).map((s) => s.name),
+      ...state.history.slice(0, 3).map((h) => h.channel),
+    ].map((t) => String(t || '').trim()).filter(Boolean);
+    const uniq = [...new Set(pool)];
+    if (!uniq.length) return '';
+    return uniq[SH.interestN++ % uniq.length].slice(0, 50);
+  }
+
+  function shortPageHTML(it, i) {
+    const subbed = it.channelId && isSubbed(it.channelId);
+    const ch = it.channelId
+      ? `<button class="av-btn" type="button" data-ch="${it.channelId}" data-name="${esc(it.channel)}" aria-label="Open channel ${esc(it.channel)}">${avHTML(it.channelId, it.channel)}</button>
+         <button class="name" type="button" data-ch="${it.channelId}" data-name="${esc(it.channel)}">${esc(it.channel)}</button>
+         <button class="btn${subbed ? '' : ' primary'}" type="button" data-sub="${it.channelId}" data-name="${esc(it.channel)}">${subbed ? 'Subscribed' : 'Subscribe'}</button>`
+      : `${avHTML('', it.channel)}<span class="name">${esc(it.channel || 'Short')}</span>`;
+    return `<article class="sh-page" data-i="${i}" data-id="${it.id}" aria-label="Short ${i + 1}" inert>
+      <div class="sh-stage">
+        <img class="sh-poster" src="${esc(thumbOf(it.id))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        <div class="sh-frame"></div>
+        <button class="sh-tap" type="button" data-sh="tap" aria-label="Play or pause"></button>
+        <div class="sh-state"><span class="glass">${icon('play')}</span></div>
+        <div class="sh-info glass">
+          <div class="sh-ch">${ch}</div>
+          <p class="sh-title">${esc(it.title)}</p>
+        </div>
+        <div class="sh-rail">
+          <button class="ibtn glass" type="button" data-dl="${it.id}" aria-label="Download this Short">${icon('download')}</button>
+          <button class="ibtn glass" type="button" data-sh="share" data-id="${it.id}" aria-label="Share this Short">${icon('share')}</button>
+          <a class="ibtn glass" href="${shortUrl(it.id)}" target="_blank" rel="noopener" aria-label="Open on YouTube">${icon('external')}</a>
+        </div>
+      </div>
+    </article>`;
+  }
+  function shortsNote(html) {
+    els.shPager.innerHTML = `<div class="sh-page"><div class="sh-stage blank"><div class="sh-empty">${html}</div></div></div>`;
+  }
+  async function loadShorts() {
+    if (SH.loading || SH.items.length >= SH_MAX) return;
+    SH.loading = true;
+    if (!SH.items.length) shortsNote('<div class="state"><svg class="ic" aria-hidden="true"><use href="#i-shorts"/></svg><h2>Loading Shorts</h2><p>Finding short videos for you…</p></div>');
     try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      const t = document.createElement('textarea');
-      t.value = url;
-      t.setAttribute('readonly', '');
-      t.style.position = 'fixed';
-      t.style.opacity = '0';
-      document.body.appendChild(t);
-      t.select();
-      try { document.execCommand('copy'); } catch { /* nothing else to try */ }
-      t.remove();
+      let added = 0;
+      for (let tries = 0; tries < 3 && added < 4; tries++) {
+        const q = SH.p % 2 === 0 ? interestQuery() : '';
+        const d = await api(`/api/shorts?p=${SH.p}&n=12${q ? `&q=${encodeURIComponent(q)}` : ''}`);
+        SH.p++;
+        const fresh = (d.items || []).filter((it) => !SH.seen.has(it.id));
+        if (!fresh.length) continue;
+        fresh.forEach((it) => SH.seen.add(it.id));
+        register(fresh);
+        if (!SH.items.length) els.shPager.innerHTML = '';
+        const start = SH.items.length;
+        SH.items.push(...fresh);
+        els.shPager.insertAdjacentHTML('beforeend', fresh.map((it, k) => shortPageHTML(it, start + k)).join(''));
+        $$('.sh-page', els.shPager).slice(start).forEach((pg) => { watchAvatars(pg); SH.io.observe(pg); });
+        added += fresh.length;
+      }
+      if (!SH.items.length) {
+        shortsNote(stateHTML('shorts', 'No Shorts found', 'Try again in a moment.', 'data-shorts-retry'));
+      }
+    } catch (e) {
+      if (!SH.items.length) {
+        const info = errInfo(e, "Couldn't load Shorts");
+        shortsNote(stateHTML('alert', info.title, info.text, 'data-shorts-retry'));
+      } else {
+        toast(errInfo(e, "Couldn't load more Shorts").text, 'bad');
+      }
+    } finally {
+      SH.loading = false;
     }
-    toast('Link copied.', 'ok');
-  });
+  }
+  SH.io = 'IntersectionObserver' in window
+    ? new IntersectionObserver((entries) => {
+      entries.forEach((e) => { if (e.isIntersecting && e.intersectionRatio >= 0.6) activateShort(Number(e.target.dataset.i)); });
+    }, { root: els.shPager, threshold: [0.6] })
+    : { observe() {}, unobserve() {} };
+
+  function activateShort(i) {
+    if (state.view !== 'shorts' || Number.isNaN(i)) return;
+    if (SH.active === i && (SH.frame || SH.mountT)) return;
+    SH.active = i;
+    $$('.sh-page', els.shPager).forEach((pg) => { pg.inert = Number(pg.dataset.i) !== i; });
+    unmountShort();
+    clearTimeout(SH.mountT);
+    SH.mountT = setTimeout(() => mountShort(i), reduce ? 0 : 250); // not while a flick is still moving
+    if (i >= SH.items.length - 3) loadShorts();
+  }
+  function mountShort(i) {
+    SH.mountT = 0;
+    if (state.view !== 'shorts' || SH.active !== i || !SH.items[i]) return;
+    const host = $(`.sh-page[data-i="${i}"] .sh-frame`, els.shPager);
+    if (!host) return;
+    const f = document.createElement('iframe');
+    f.src = shortEmbed(SH.items[i].id);
+    f.title = 'Short player';
+    f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    const mine = { frame: f, gotMsg: false, id: SH.items[i].id };
+    SH.frame = mine;
+    SH.playing = true;
+    paintShortState();
+    const hello = () => { if (SH.frame === mine && !mine.gotMsg) postTo(mine, { event: 'listening', id: 1, channel: 'widget' }); };
+    f.addEventListener('load', () => { hello(); [400, 1200, 2600].forEach((ms) => setTimeout(hello, ms)); });
+    host.replaceChildren(f);
+  }
+  function unmountShort() {
+    if (SH.frame) { SH.frame.frame.remove(); SH.frame = null; }
+    SH.playing = false;
+    paintShortState();
+  }
+  function paintShortState() {
+    $$('.sh-state', els.shPager).forEach((el) => el.classList.remove('on'));
+    if (!SH.frame || SH.playing) return;
+    const on = $(`.sh-page[data-i="${SH.active}"] .sh-state`, els.shPager);
+    if (on) on.classList.add('on');
+  }
+  function toggleShort() {
+    if (!SH.frame) { if (SH.active >= 0) { clearTimeout(SH.mountT); mountShort(SH.active); } return; }
+    postTo(SH.frame, { event: 'command', func: SH.playing ? 'pauseVideo' : 'playVideo', args: [] });
+    SH.playing = !SH.playing;
+    paintShortState();
+  }
+  function nextShort() {
+    const next = $(`.sh-page[data-i="${SH.active + 1}"]`, els.shPager);
+    if (next) next.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+  }
+  function enterShorts() {
+    if (!SH.items.length) { loadShorts(); return; }
+    els.shPager.scrollTop = SH.scrollTop;
+    requestAnimationFrame(() => { if (SH.active >= 0) activateShort(SH.active); });
+  }
+  function leaveShorts() {
+    clearTimeout(SH.mountT);
+    SH.mountT = 0;
+    unmountShort();
+  }
 
   /* ---------- downloads ---------- */
   async function startDownload(item, type, quality) {
@@ -1117,7 +1720,22 @@
     if (t.closest('[data-search-retry]')) { runSearch(state.search.q || els.q.value); return; }
     if (t.closest('[data-ch-retry]')) { if (chState) openChannel(chState.id, chState.name); return; }
     if (t.closest('[data-subs-retry]')) { loadSubs(); return; }
-    if (t.closest('[data-next-retry]')) { if (W) loadNext(W.token); }
+    if (t.closest('[data-next-retry]')) { if (W) loadNext(W.token); return; }
+    if (t.closest('[data-shorts-retry]')) { loadShorts(); return; }
+    if ((el = t.closest('[data-go]'))) { goView(el.dataset.go); return; }
+    if ((el = t.closest('[data-sh]'))) {
+      if (el.dataset.sh === 'tap') toggleShort();
+      else if (el.dataset.sh === 'share') { const it = itemById(el.dataset.id); if (it) shareLink(it.title, shortUrl(it.id)); }
+      return;
+    }
+    if ((el = t.closest('[data-sign]'))) {
+      const act = el.dataset.sign;
+      if (act === 'in') startSignin();
+      else if (act === 'out') signOut();
+      else if (act === 'help') { state.signin.stage = 'help'; renderYou(); }
+      else if (act === 'cancel') resetSignin();
+      else if (act === 'copy') copyText(state.signin.code).then((ok) => toast(ok ? 'Code copied.' : 'Could not copy. Press and hold the code to copy it.', ok ? 'ok' : 'bad'));
+    }
   });
   document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.style.visibility = 'hidden'; }, true);
 
@@ -1127,27 +1745,52 @@
     if (state.search.open) { searchBack(); return true; }
     if (state.watchOpen && !state.mini) { minimizeWatch(); return true; }
     if (state.view === 'channel') { showView(state.channelFrom || 'home'); return true; }
+    if (state.view === 'history') { showView('you'); return true; }
+    if (state.view === 'shorts') { showView(state.under === 'shorts' ? 'home' : state.under); return true; }
     if (state.view !== 'home') { showView('home'); return true; }
     return false;
   };
 
+  /* ---------- settings: glass, autoplay ---------- */
+  const paintGlass = () => els.glassSwitch.setAttribute('aria-checked', String(document.documentElement.dataset.glass === 'on'));
+  els.glassSwitch.addEventListener('click', () => {
+    const on = document.documentElement.dataset.glass !== 'on';
+    document.documentElement.dataset.glass = on ? 'on' : 'off';
+    store.set('pw.glass', on);
+    paintGlass();
+  });
+
+  /* ---------- sign-in and Shorts buttons drawn from JS ---------- */
+  document.addEventListener('submit', (e) => {
+    if (e.target.id !== 'nameForm') return;
+    e.preventDefault();
+    const input = $('#nameIn');
+    const name = input.value.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!name) { input.focus(); return; }
+    state.local = { name };
+    store.set('pw.profile', state.local);
+    paintMe();
+    renderYou();
+    toast(`Welcome, ${name}.`, 'ok');
+  });
+
   /* ---------- Android app: let people change the server ---------- */
   if (window.Android && typeof window.Android.openSettings === 'function') {
-    els.serverBtn.hidden = false;
-    els.serverBtn.addEventListener('click', () => window.Android.openSettings());
+    els.serverRow.hidden = false;
+    els.serverRow.addEventListener('click', () => window.Android.openSettings());
   }
 
   /* ---------- install prompt + service worker ---------- */
   let deferredInstall = null;
-  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; els.install.hidden = false; });
-  els.install.addEventListener('click', async () => {
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; els.installRow.hidden = false; });
+  els.installRow.addEventListener('click', async () => {
     if (!deferredInstall) return;
     deferredInstall.prompt();
     await deferredInstall.userChoice.catch(() => {});
     deferredInstall = null;
-    els.install.hidden = true;
+    els.installRow.hidden = true;
   });
-  addEventListener('appinstalled', () => { els.install.hidden = true; });
+  addEventListener('appinstalled', () => { els.installRow.hidden = true; });
   if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 
   /* ---------- server health ---------- */
@@ -1163,12 +1806,18 @@
   }
 
   /* ---------- boot ---------- */
+  if (hasSignals()) state.cat = 'foryou';
   renderCats();
   renderDownloads();
+  paintMe();
+  renderYou();
+  paintAutoplay();
+  paintGlass();
   syncChrome();
   state.downloads.filter(isActive).forEach(follow);
   health();
-  loadFeed('all');
+  loadAccount();
+  loadFeed(state.cat);
   const params = new URLSearchParams(location.search);
   const v0 = params.get('v');
   const q0 = params.get('q');

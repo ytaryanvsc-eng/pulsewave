@@ -1,4 +1,4 @@
-const CACHE = 'pulsewave-v3';
+const CACHE = 'pulsewave-v4';
 const SHELL = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icons/icon.svg', '/fonts/inter.woff2'];
 
 self.addEventListener('install', (e) => {

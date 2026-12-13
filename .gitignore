@@ -9,3 +9,7 @@ android/build/
 android/app/build/
 android/local.properties
 *.apk
+
+# Secrets and sign-in data: never commit these
+.env
+data/

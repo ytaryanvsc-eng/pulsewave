@@ -5,3 +5,5 @@ downloads
 android
 termux
 *.log
+.env
+data

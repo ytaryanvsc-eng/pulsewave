@@ -1,6 +1,6 @@
 # Pulsewave
 
-Watch YouTube videos inside the app, search for anything, and save songs as **MP3** or videos as **MP4**. A calm, light interface for phones, installable as an Android app (`.apk`) or to the home screen.
+Watch YouTube videos inside the app, search for anything, and save songs as **MP3** or videos as **MP4**. A rounded, liquid-glass interface for phones (frosted panels over a soft liquid background), installable as an Android app (`.apk`) or to the home screen.
 
 **Watch**
 - A home feed with categories (Music, Gaming, News, Podcasts, Sports, Comedy, Tech, Cooking, Movies) and **Show more**.
@@ -8,13 +8,44 @@ Watch YouTube videos inside the app, search for anything, and save songs as **MP
 - Tap the arrow at the top to shrink the video into a bar above the menu. It keeps playing while you browse.
 - **Up next** suggestions, with **Autoplay** to move on when a video ends.
 - Search with suggestions as you type, and recent searches.
-- Channel pages, **Subscribe**, and a Subscriptions tab with the newest videos from your channels.
-- A History tab that remembers what you watched. Subscriptions and history stay on your phone.
+- YouTube-style cards: picture, then the channel's **logo**, the title and a download button. Tap a logo to open the channel.
+- **For you**: new videos from your channels, more like what you watched lately, and popular videos as a top-up.
+- **Shorts**: a full-screen tab. Swipe up for the next one, tap to pause, and download, share or subscribe from the side.
+- Channel pages, **Subscribe**, and a Subscriptions tab with a row of channel logos and the newest videos from them.
+- **You** tab: your profile, History, Autoplay, and a switch to turn the glass effects off.
+- **Sign in with Google** (optional, see below) to bring in the channels you already follow on YouTube. Your history stays on your phone.
 
 **Save**
 - Tap the download button on any video, choose MP3 or MP4 and a quality, and watch the live progress in the Downloads tab.
 - MP3: 128 / 192 / 320 kbps, with cover art and song tags.
 - MP4: 360p to 1080p, in H.264 + AAC so it plays on any phone or TV.
+
+## Sign in with your Google account
+
+Signing in brings your YouTube subscriptions into Pulsewave: your channels, with their logos, appear in the Subscriptions tab and drive **For you**. Pulsewave only gets **read-only** access. It can't post, subscribe, like or delete anything for you. Subscribing to a channel inside Pulsewave is saved on your phone only.
+
+Google doesn't let an app sign people in without its own keys, so there is a one-time setup (about 10 minutes, free). Until you do it, the **You** tab offers a profile with just your name on this phone instead.
+
+1. Open <https://console.cloud.google.com> and create a project.
+2. **APIs & Services → Library**: enable **YouTube Data API v3**.
+3. **OAuth consent screen**: choose **External**, fill in the app name and your email, and add your own Google account under **Test users**.
+4. **Credentials → Create credentials → OAuth client ID**, application type **TVs and Limited Input devices**. Copy the client ID and the client secret.
+5. In Termux (or the folder that holds `server.js`) create the file `.env`:
+   ```bash
+   nano ~/pulsewave/.env
+   ```
+   ```
+   GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=your-client-secret
+   ```
+   Save, then stop the server (Ctrl+C) and start it again.
+6. In the app open **You → Sign in with Google**. It shows a code and a button that opens `google.com/device`. Enter the code there, pick your account and allow access. Pulsewave signs in by itself a few seconds later.
+
+Good to know:
+- Keep `.env` private. It is never uploaded by `get-apk.sh`, and it is left out of git and Docker builds. The sign-in itself is kept in `data/account.json` on the server (readable only by you), also left out.
+- While the Google project is in **Testing** mode, Google expires the sign-in after 7 days. Pulsewave then says so, and you sign in again. To avoid that, publish the consent screen in the Google console.
+- Signing in only works on the phone or computer that runs the server. Other devices that open the server see a note instead. To change that on a server you trust, set `ACCOUNT_ALLOW_REMOTE=1`, and only behind HTTPS and a login.
+- **Sign out** in the You tab removes the saved sign-in and revokes it at Google.
 
 ## How it works
 
@@ -23,6 +54,10 @@ Android app / browser  ──►  Pulsewave server (Node)  ──►  yt-dlp + f
 ```
 
 The server finds videos (search, the home feed, channels, details) and makes the MP3 and MP4 files with `yt-dlp` and `ffmpeg`. **Playback is YouTube's own embedded player**, so the video itself streams straight from YouTube to your phone, not through the server. Finished downloads are deleted from the server after 30 minutes.
+
+**Shorts.** YouTube has no public feed of Shorts, so Pulsewave builds one from short videos (under 70 seconds) found by searching topics, mixed with what you watch and follow. It will not match YouTube's own Shorts feed exactly. Each Short plays in YouTube's player, one at a time.
+
+**Logos.** Channel logos are read from YouTube when a channel is first seen, then remembered on your phone. If one can't be loaded, the channel shows a coloured letter instead.
 
 Things to know about watching:
 - YouTube's player may show ads, the same as on youtube.com.
@@ -74,7 +109,7 @@ Every time you change something in `android/` and push, a new APK is built and p
 
 > The Android project was written without an Android SDK to build it on, so the GitHub build is its real test. If the run fails, `get-apk.sh` prints the end of the error log. Copy it and send it over. It is usually a one-line fix.
 
-**What needs a new APK and what doesn't.** The app screens (everything in `public/`) and the server load from your server, so changing them only needs a server restart. A new APK is only needed for changes inside `android/`, such as full-screen video support.
+**What needs a new APK and what doesn't.** The app screens (everything in `public/`) and the server load from your server, so changing them only needs a server restart. A new APK is only needed for changes inside `android/`, such as full-screen video support. The liquid-glass design, Shorts and Google sign-in are all in the server and `public/`, so an APK you already have shows them after you update and restart the server.
 
 ### Who can use your APK
 
@@ -160,6 +195,11 @@ Put Caddy, nginx or Cloudflare Tunnel in front for HTTPS. Don't expose it to the
 | `YTDLP_COOKIES` | none | Path to a `cookies.txt` for age-restricted videos or "confirm you're not a bot" errors |
 | `YTDLP_EXTRA_ARGS` | none | Extra yt-dlp flags, space separated |
 | `SUGGEST_URL` | Google's YouTube suggestions | Where search-as-you-type suggestions come from |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | none | Turns on **Sign in with Google** (see above) |
+| `DATA_DIR` | `./data` | Where the saved Google sign-in is kept |
+| `ACCOUNT_ALLOW_REMOTE` | off | Set to `1` to allow signing in from other devices than the one running the server |
+
+You can put these as `NAME=value` lines in a file called `.env` next to `server.js`. Real environment variables win over the file.
 
 ## Troubleshooting
 
@@ -167,6 +207,10 @@ Put Caddy, nginx or Cloudflare Tunnel in front for HTTPS. Don't expose it to the
 - **Search or downloads suddenly fail:** YouTube changes often. Update yt-dlp (`pip install -U yt-dlp`, or run `bash termux/setup.sh` on the phone). In Docker, rebuild the image.
 - **"Sign in to confirm you're not a bot" or age-restricted videos:** export a `cookies.txt` from a browser where you're signed in to YouTube and set `YTDLP_COOKIES` to its path.
 - **A video says it can't be played here:** its owner doesn't allow playing outside YouTube. Tap **Open on YouTube**, or download it instead.
+- **The You tab says "Set up Google sign-in":** the server has no Google keys yet. Follow "Sign in with your Google account" above, then restart the server.
+- **"Your Google sign-in ran out":** Google ends sign-ins after 7 days while the project is in Testing mode. Sign in again from the You tab.
+- **Shorts or channel logos don't show:** they rely on yt-dlp. Update it (`bash termux/setup.sh`). Logos that can't load fall back to a coloured letter.
+- **No frosted look, or the app feels slow:** turn off **Glass effects** in the You tab. Phones that ask for reduced transparency start with it off.
 - **The video area stays black:** check your internet connection. The player loads from YouTube, not from the server.
 - **The home feed is empty or an error appears:** it needs yt-dlp. See the first two points above.
 - **Full screen doesn't turn the phone sideways:** build a new APK with `bash termux/get-apk.sh`. Older APKs don't have full-screen video support.
@@ -176,7 +220,8 @@ Put Caddy, nginx or Cloudflare Tunnel in front for HTTPS. Don't expose it to the
 ## Project layout
 
 ```
-server.js             API: search, home feed, video details, related, channel, suggestions, downloads, progress stream, file serving
+server.js             API: search, home feed, video details, related, channel, channel logos, Shorts, suggestions, downloads, progress stream, file serving
+account.js           Google sign-in (device flow, read-only) and the YouTube subscriptions list
 public/               The web app (index.html, styles.css, app.js, service worker, Inter font)
 termux/               setup.sh, start.sh (run the server on Android) and get-apk.sh (build the APK)
 android/              Android app project (WebView shell, connect screen, download handling)

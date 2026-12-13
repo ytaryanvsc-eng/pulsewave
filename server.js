@@ -20,6 +20,25 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+// Optional settings file: KEY=value lines in ./.env. Real environment variables always win.
+(function loadDotEnv() {
+  try {
+    const text = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      const m = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      if (!m) continue;
+      let v = m[2].trim();
+      if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
+      if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+    }
+  } catch {
+    /* no .env file: that is fine */
+  }
+})();
+const account = require('./account');
+
 // ---------- config ----------
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0'; // use 127.0.0.1 to keep it private to this device
@@ -194,6 +213,11 @@ function cached(key, ttl, fn) {
   return pending;
 }
 
+// store a value that is already known (for example a logo that came with a channel page)
+function prime(key, value) {
+  memo.set(key, { at: Date.now(), value });
+}
+
 function parseJsonLines(out) {
   const rows = [];
   for (const line of String(out).split('\n')) {
@@ -356,27 +380,102 @@ app.get('/api/related', rateLimit({ windowMs: 60000, max: 40 }), async (req, res
   }
 });
 
-// a channel's newest videos
+// a channel's newest videos (+ its logo and subscriber count)
+function pickAvatar(thumbs) {
+  if (!Array.isArray(thumbs)) return '';
+  const list = thumbs.filter((t) => t && typeof t.url === 'string');
+  const t = list.find((x) => x.id === 'avatar_uncropped')
+    || list.find((x) => /avatar/i.test(String(x.id || '')))
+    || list.find((x) => x.width && x.width === x.height);
+  return t ? account.safeImage(t.url) : '';
+}
+
+async function ytChannel(id, n) {
+  const out = await run(
+    YTDLP,
+    [...baseArgs(), '--flat-playlist', '-J', '--ignore-errors', '--playlist-end', String(n),
+      `https://www.youtube.com/channel/${id}/videos`],
+    { timeout: 60000 }
+  );
+  let j = null;
+  try {
+    j = JSON.parse(out);
+  } catch {
+    /* handled below */
+  }
+  if (!j || typeof j !== 'object') throw Object.assign(new Error('Channel unavailable'), { code: 'EXIT' });
+  const rows = Array.isArray(j.entries) ? j.entries : [];
+  const name = cleanText(j.channel || j.uploader || j.playlist_channel || rows.map((r) => r && (r.channel || r.uploader)).find(Boolean) || '', 100);
+  const items = uniqueItems(rows.map(toItem)).map((it) => ({ ...it, channel: it.channel || name, channelId: it.channelId || id }));
+  const data = { id, name, avatar: pickAvatar(j.thumbnails), subscribers: Number(j.channel_follower_count) || 0, items };
+  prime(`avatar|${id}`, { id, name, avatar: data.avatar, subscribers: data.subscribers });
+  return data;
+}
+
 app.get('/api/channel/:id', rateLimit({ windowMs: 60000, max: 30 }), async (req, res) => {
   const id = req.params.id;
   if (!CH_RE.test(id)) return res.status(400).json({ error: 'That channel id looks invalid.' });
   const n = clampInt(req.query.n, 1, 50, 24);
   try {
-    const data = await cached(`channel|${id}|${n}`, 10 * 60 * 1000, async () => {
-      const out = await run(
-        YTDLP,
-        [...baseArgs(), '--flat-playlist', '--dump-json', '--ignore-errors', '--playlist-end', String(n),
-          `https://www.youtube.com/channel/${id}/videos`],
-        { timeout: 45000 }
-      );
-      const rows = parseJsonLines(out);
-      const name = rows.map((r) => r.playlist_channel || r.playlist_uploader || r.channel || r.uploader).find(Boolean) || '';
-      const items = uniqueItems(rows.map(toItem)).map((it) => ({ ...it, channel: it.channel || name, channelId: it.channelId || id }));
-      return { id, name, items };
-    });
-    res.json(data);
+    res.json(await cached(`channel|${id}|${n}`, 10 * 60 * 1000, () => ytChannel(id, n)));
   } catch (e) {
     sendYtError(res, e, 'Could not load the channel');
+  }
+});
+
+// just the logo + name of a channel (cheap: one video is fetched with it)
+app.get('/api/avatar/:id', rateLimit({ windowMs: 60000, max: 80 }), async (req, res) => {
+  const id = req.params.id;
+  if (!CH_RE.test(id)) return res.status(400).json({ error: 'That channel id looks invalid.' });
+  try {
+    res.json(await cached(`avatar|${id}`, 24 * 60 * 60 * 1000, async () => {
+      const c = await ytChannel(id, 1);
+      return { id, name: c.name, avatar: c.avatar, subscribers: c.subscribers };
+    }));
+  } catch (e) {
+    sendYtError(res, e, 'Could not load the channel');
+  }
+});
+
+// Shorts. YouTube has no public Shorts feed, so these are searches for short vertical videos on a topic.
+const SHORT_TOPICS = ['funny moments', 'music', 'gaming', 'cooking', 'tech', 'sports', 'travel', 'cricket', 'dance', 'science', 'cars', 'animals', 'comedy', 'art', 'movies'];
+const SHORT_FLAVOURS = ['', 'best', 'new', 'viral', 'trending', 'compilation'];
+async function ytShorts(topic, n) {
+  let items = [];
+  try {
+    const url = `https://www.youtube.com/results?${new URLSearchParams({ search_query: `${topic} #shorts`, sp: 'EgIYAQ==' })}`;
+    const out = await run(
+      YTDLP,
+      [...baseArgs(), '--flat-playlist', '--dump-json', '--ignore-errors', '--playlist-end', String(n * 3), url],
+      { timeout: 45000 }
+    );
+    items = uniqueItems(parseJsonLines(out).map(toItem));
+  } catch (e) {
+    if (e.code === 'ENOENT') throw e;
+    /* fall through to the plain search */
+  }
+  let shorts = items.filter((it) => it.duration > 0 && it.duration <= 70);
+  if (shorts.length < 4) {
+    const more = await ytSearch(`${topic} #shorts`, n * 3);
+    shorts = uniqueItems([...shorts, ...more.filter((it) => it.duration > 0 && it.duration <= 70)]);
+  }
+  return shorts.slice(0, n);
+}
+
+app.get('/api/shorts', rateLimit({ windowMs: 60000, max: 30 }), async (req, res) => {
+  const p = clampInt(req.query.p, 0, 500, 0);
+  const asked = cleanText(req.query.q, 60);
+  const n = clampInt(req.query.n, 4, 20, 12);
+  // each page asks for something a little different, so scrolling on keeps finding new videos
+  const flavour = asked
+    ? SHORT_FLAVOURS[p % SHORT_FLAVOURS.length]
+    : SHORT_FLAVOURS[Math.floor(p / SHORT_TOPICS.length) % SHORT_FLAVOURS.length];
+  const topic = [asked || SHORT_TOPICS[p % SHORT_TOPICS.length], flavour].filter(Boolean).join(' ');
+  try {
+    const items = await cached(`shorts|${topic.toLowerCase()}|${n}`, 10 * 60 * 1000, () => ytShorts(topic, n));
+    res.json({ p, topic, items });
+  } catch (e) {
+    sendYtError(res, e, 'Could not load Shorts');
   }
 });
 
@@ -399,6 +498,8 @@ app.get('/api/suggest', rateLimit({ windowMs: 60000, max: 150 }), async (req, re
     res.json({ q, items: [] });
   }
 });
+
+account.register(app, { rateLimit });
 
 // ---------- download jobs ----------
 const jobs = new Map();
