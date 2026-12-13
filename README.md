@@ -24,28 +24,42 @@ Watch YouTube videos inside the app, search for anything, and save songs as **MP
 
 Signing in brings your YouTube subscriptions into Pulsewave: your channels, with their logos, appear in the Subscriptions tab and drive **For you**. Pulsewave only gets **read-only** access. It can't post, subscribe, like or delete anything for you. Subscribing to a channel inside Pulsewave is saved on your phone only.
 
-Google doesn't let an app sign people in without its own keys, so there is a one-time setup (about 10 minutes, free). Until you do it, the **You** tab offers a profile with just your name on this phone instead.
+Google doesn't let any app sign people in without the app being registered in Google Cloud, so there is a one-time setup (about 10 minutes, free). Until you do it, the **You** tab offers a profile with just your name on this phone instead.
+
+### In the Android app (recommended)
+
+The app signs in with Google's own account picker, the same as other apps on your phone. There is no code to copy and no secret to find.
 
 1. Open <https://console.cloud.google.com> and create a project.
 2. **APIs & Services → Library**: enable **YouTube Data API v3**.
-3. **OAuth consent screen**: choose **External**, fill in the app name and your email, and add your own Google account under **Test users**.
-4. **Credentials → Create credentials → OAuth client ID**, application type **TVs and Limited Input devices**. Copy the client ID and the client secret.
-5. In Termux (or the folder that holds `server.js`) create the file `.env`:
+3. **OAuth consent screen** (or **Google Auth Platform**): choose **External**, fill in the app name and your email, and add your own Google account under **Test users**. Under **Data access**, add the scope `.../auth/youtube.readonly`.
+4. **Credentials → Create credentials → OAuth client ID**, application type **Android**:
+   - Package name: `app.pulsewave`
+   - SHA-1 certificate fingerprint: `8E:77:FF:0E:76:25:6A:55:A3:08:AA:B6:4C:FA:51:C0:38:7B:AB:1A` (the key in `android/keystore/pulsewave.jks`; if you replace that key, use its SHA-1 instead. Get it with `keytool -list -v -keystore android/keystore/pulsewave.jks -storepass pulsewave -alias pulsewave`)
+5. Build and install a new APK (`bash termux/get-apk.sh`). Older APKs can't do this sign-in.
+6. Open the app, then **You → Sign in with Google**. Choose your account. Google may say the app isn't verified: tap **Advanced**, then **Go to Pulsewave**, then allow read-only access.
+
+If the sign-in fails, the app says why. "Google does not recognise this app" means the package name or SHA-1 on the Android client doesn't match this APK. "Could not finish the sign-in" usually means your account isn't listed as a test user. "Turn on YouTube Data API v3" means step 2 was skipped, or it was done in a different project than the client.
+
+### In a browser (Chrome on the same phone, or a computer)
+
+A browser can't use the Android client, so the server signs in with a code instead. This needs a second client, of type **TVs and Limited Input devices** (it comes with a client secret):
+
+1. In the same project, **Credentials → Create credentials → OAuth client ID**, type **TVs and Limited Input devices**. Copy the client ID and the client secret.
+2. In Termux (or the folder that holds `server.js`) create the file `.env`:
    ```bash
-   nano ~/pulsewave/.env
+   echo 'GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com' > ~/pulsewave/.env
+   read -rsp "Paste secret: " S; echo "GOOGLE_CLIENT_SECRET=$S" >> ~/pulsewave/.env; unset S
    ```
-   ```
-   GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-   GOOGLE_CLIENT_SECRET=your-client-secret
-   ```
-   Save, then stop the server (Ctrl+C) and start it again.
-6. In the app open **You → Sign in with Google**. It shows a code and a button that opens `google.com/device`. Enter the code there, pick your account and allow access. Pulsewave signs in by itself a few seconds later.
+   Then stop the server (Ctrl+C) and start it again.
+3. Open **You → Sign in with Google**. It shows a code and a button that opens `google.com/device`. Enter the code there, pick your account and allow access. Pulsewave signs in by itself a few seconds later.
 
 Good to know:
-- Keep `.env` private. It is never uploaded by `get-apk.sh`, and it is left out of git and Docker builds. The sign-in itself is kept in `data/account.json` on the server (readable only by you), also left out.
-- While the Google project is in **Testing** mode, Google expires the sign-in after 7 days. Pulsewave then says so, and you sign in again. To avoid that, publish the consent screen in the Google console.
-- Signing in only works on the phone or computer that runs the server. Other devices that open the server see a note instead. To change that on a server you trust, set `ACCOUNT_ALLOW_REMOTE=1`, and only behind HTTPS and a login.
-- **Sign out** in the You tab removes the saved sign-in and revokes it at Google.
+- In the Android app, the sign-in and your channel list stay on your phone. The access token never reaches the web page or the server.
+- Keep `.env` private. It is never uploaded by `get-apk.sh`, and it is left out of git and Docker builds. The browser sign-in is kept in `data/account.json` on the server (readable only by you), also left out.
+- While the Google project is in **Testing** mode, Google ends the browser sign-in after 7 days, and the app may ask you to allow access again. Publish the consent screen in the Google console to avoid that.
+- The browser sign-in only works on the phone or computer that runs the server. To change that on a server you trust, set `ACCOUNT_ALLOW_REMOTE=1`, and only behind HTTPS and a login.
+- **Sign out** in the You tab forgets the sign-in on this phone. To also take back Pulsewave's access, remove it at <https://myaccount.google.com/permissions>.
 
 ## How it works
 
@@ -109,7 +123,7 @@ Every time you change something in `android/` and push, a new APK is built and p
 
 > The Android project was written without an Android SDK to build it on, so the GitHub build is its real test. If the run fails, `get-apk.sh` prints the end of the error log. Copy it and send it over. It is usually a one-line fix.
 
-**What needs a new APK and what doesn't.** The app screens (everything in `public/`) and the server load from your server, so changing them only needs a server restart. A new APK is only needed for changes inside `android/`, such as full-screen video support. The liquid-glass design, Shorts and Google sign-in are all in the server and `public/`, so an APK you already have shows them after you update and restart the server.
+**What needs a new APK and what doesn't.** The app screens (everything in `public/`) and the server load from your server, so changing them only needs a server restart. A new APK is only needed for changes inside `android/`, such as full-screen video support. The liquid-glass design, Shorts, logos and For you only need a server update. Signing in with Google from the app needs the new APK.
 
 ### Who can use your APK
 
@@ -207,8 +221,9 @@ You can put these as `NAME=value` lines in a file called `.env` next to `server.
 - **Search or downloads suddenly fail:** YouTube changes often. Update yt-dlp (`pip install -U yt-dlp`, or run `bash termux/setup.sh` on the phone). In Docker, rebuild the image.
 - **"Sign in to confirm you're not a bot" or age-restricted videos:** export a `cookies.txt` from a browser where you're signed in to YouTube and set `YTDLP_COOKIES` to its path.
 - **A video says it can't be played here:** its owner doesn't allow playing outside YouTube. Tap **Open on YouTube**, or download it instead.
-- **The You tab says "Set up Google sign-in":** the server has no Google keys yet. Follow "Sign in with your Google account" above, then restart the server.
-- **"Your Google sign-in ran out":** Google ends sign-ins after 7 days while the project is in Testing mode. Sign in again from the You tab.
+- **Google sign-in fails in the Android app:** the message says why. See "In the Android app" above. Your phone also needs Google Play services.
+- **The You tab says "Set up Google sign-in" in a browser:** the server has no Google keys yet. Follow "In a browser" above, then restart the server.
+- **"Your Google sign-in ran out":** Google ends browser sign-ins after 7 days while the project is in Testing mode. Sign in again from the You tab.
 - **Shorts or channel logos don't show:** they rely on yt-dlp. Update it (`bash termux/setup.sh`). Logos that can't load fall back to a coloured letter.
 - **No frosted look, or the app feels slow:** turn off **Glass effects** in the You tab. Phones that ask for reduced transparency start with it off.
 - **The video area stays black:** check your internet connection. The player loads from YouTube, not from the server.
@@ -224,7 +239,7 @@ server.js             API: search, home feed, video details, related, channel, c
 account.js           Google sign-in (device flow, read-only) and the YouTube subscriptions list
 public/               The web app (index.html, styles.css, app.js, service worker, Inter font)
 termux/               setup.sh, start.sh (run the server on Android) and get-apk.sh (build the APK)
-android/              Android app project (WebView shell, connect screen, download handling)
+android/              Android app project (WebView shell, connect screen, download handling, Google sign-in)
 .github/workflows/    Builds Pulsewave.apk and publishes it to Releases
 Dockerfile            Server image for hosting
 ```

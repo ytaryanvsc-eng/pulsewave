@@ -54,3 +54,8 @@ android {
         abortOnError false
     }
 }
+
+dependencies {
+    // Google sign-in with the app's own Android OAuth client (package + signing key). No secret needed.
+    implementation 'com.google.android.gms:play-services-auth:21.2.0'
+}

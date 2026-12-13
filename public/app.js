@@ -50,6 +50,8 @@
     mp4: 'Video and sound together, in a format every phone and TV plays.',
   };
   const YT_ORIGIN = 'https://www.youtube-nocookie.com';
+  // Inside the Android app, Google sign-in is done by the app itself (Google Play services), with no keys to set up
+  const NATIVE_GOOGLE = !!(window.Android && typeof window.Android.googleSignIn === 'function');
 
   /* ---------- state ---------- */
   const state = {
@@ -64,7 +66,7 @@
     autoplay: store.get('pw.autoplay', true) !== false,
     search: { open: false, mode: 'typing', q: '', items: [], n: 0, ctl: null },
     under: 'home', // the tab beneath Shorts
-    account: { configured: false, allowed: true, signedIn: false, profile: null }, // from the server
+    account: { configured: NATIVE_GOOGLE, allowed: true, signedIn: false, profile: null }, // from the server (or the Android app)
     gsubs: (store.get('pw.gsubs', []) || []).filter((c) => c && /^UC[\w-]{22}$/.test(c.id)).slice(0, 100), // subscriptions read from the signed-in Google account (kept on this phone so the first screen already knows them)
     catTouched: false,
     local: store.get('pw.profile', null), // a name stored on this phone
@@ -344,7 +346,9 @@
         <p class="small">The README has the exact lines to paste. Until then you can use a profile on this phone.</p>
         <button class="btn text" type="button" data-sign="cancel">Close</button>`;
     } else if (S.stage === 'starting') {
-      els.signin.innerHTML = '<h3>Sign in with Google</h3><p>Asking Google for a sign-in code…</p>';
+      els.signin.innerHTML = NATIVE_GOOGLE
+        ? '<h3>Sign in with Google</h3><p>Choose your account in the Google window, then allow read-only access to your YouTube.</p><button class="btn text" type="button" data-sign="cancel">Cancel</button>'
+        : '<h3>Sign in with Google</h3><p>Asking Google for a sign-in code…</p>';
     } else if (S.stage === 'code') {
       els.signin.innerHTML = `<h3>Sign in with Google</h3>
         <ol class="steps">
@@ -371,6 +375,16 @@
     S.stage = 'starting';
     const token = ++S.token;
     renderYou();
+    if (NATIVE_GOOGLE) {
+      try {
+        window.Android.googleSignIn();
+        S.timer = setTimeout(() => { if (S.token === token && S.stage === 'starting') resetSignin(); }, 3 * 60 * 1000);
+      } catch {
+        toast('Google sign-in is not available in this app.', 'bad');
+        resetSignin();
+      }
+      return;
+    }
     try {
       const d = await api('/api/account/start', { method: 'POST' });
       if (S.token !== token) return;
@@ -411,7 +425,8 @@
   async function signOut() {
     const m = me();
     if (m.kind === 'google') {
-      try { await api('/api/account/logout', { method: 'POST' }); } catch { /* signed out here either way */ }
+      if (NATIVE_GOOGLE) store.set('pw.gauth', null);
+      else try { await api('/api/account/logout', { method: 'POST' }); } catch { /* signed out here either way */ }
       Object.assign(state.account, { signedIn: false, profile: null });
       setGsubs([]);
     } else {
@@ -453,7 +468,58 @@
     }
     refreshSignals();
   }
+  // Android app: what the app sends after Google sign-in (the access token itself never reaches the page)
+  let nativeAt = 0;
+  function refreshNative(force) {
+    if (!NATIVE_GOOGLE || !state.account.signedIn) return;
+    if (!force && Date.now() - nativeAt < 10 * 60 * 1000) return;
+    nativeAt = Date.now();
+    try { window.Android.googleRefresh(); } catch { /* an older app without Google support */ }
+  }
+  window.__pwGoogle = (raw) => {
+    let r;
+    try { r = JSON.parse(raw); } catch { return; }
+    if (!r || typeof r !== 'object') return;
+    if (r.interactive && state.signin.stage === 'starting') resetSignin();
+    if (!r.interactive && !state.account.signedIn) return; // a quiet refresh that finished after Sign out
+    if (r.ok) {
+      const p = r.profile || {};
+      const profile = {
+        name: String(p.name || 'Google account').slice(0, 100),
+        avatar: typeof p.avatar === 'string' && IMG_OK.test(p.avatar) ? p.avatar : '',
+      };
+      const list = (Array.isArray(r.subs) ? r.subs : [])
+        .filter((c) => c && typeof c.id === 'string' && CH_RE.test(c.id))
+        .slice(0, 100)
+        .map((c) => ({ id: c.id, name: String(c.name || '').slice(0, 100), avatar: typeof c.avatar === 'string' && IMG_OK.test(c.avatar) ? c.avatar : '' }));
+      Object.assign(state.account, { configured: true, allowed: true, signedIn: true, profile });
+      store.set('pw.gauth', profile);
+      nativeAt = Date.now();
+      seedAvatars(list);
+      paintMe();
+      setGsubs(list);
+      refreshSignals();
+      if (r.interactive) toast(`Signed in as ${profile.name}.`, 'ok');
+    } else if (r.interactive) {
+      // a quiet refresh that fails keeps the remembered account and channels; a tap on "Sign in" explains
+      toast(String(r.message || 'Google sign-in failed.').slice(0, 300), r.code === 'CANCELLED' ? 'info' : 'bad');
+    }
+  };
   async function loadAccount() {
+    if (NATIVE_GOOGLE) {
+      const saved = store.get('pw.gauth', null);
+      if (saved && saved.name) {
+        Object.assign(state.account, { configured: true, allowed: true, signedIn: true, profile: { name: String(saved.name), avatar: typeof saved.avatar === 'string' && IMG_OK.test(saved.avatar) ? saved.avatar : '' } });
+        paintMe();
+        renderYou();
+        refreshNative(true);
+      } else {
+        if (state.gsubs.length) { setGsubs([]); refreshSignals(); }
+        paintMe();
+        renderYou();
+      }
+      return;
+    }
     try {
       const d = await api('/api/account');
       Object.assign(state.account, { configured: !!d.configured, allowed: d.allowed !== false, signedIn: !!d.signedIn, profile: d.profile || null });
@@ -971,6 +1037,7 @@
     setHTML(els.subsFeed, listHTML(items, { still: true }));
   }
   async function loadSubs() {
+    refreshNative(false);
     renderSubsStrip();
     const subs = allSubs();
     els.subsEmpty.hidden = subs.length > 0;

@@ -27,6 +27,8 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 /**
  * Pulsewave for Android: a thin shell around the Pulsewave web app.
  *
@@ -47,6 +49,7 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private WebView web;
     private String[] pendingDownload; // url, contentDisposition, mimeType
+    private GoogleAuth google;
 
     // full-screen video
     private View customView;
@@ -74,6 +77,7 @@ public class MainActivity extends Activity {
 
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true); // the embedded player needs them
 
+        google = new GoogleAuth(this, this::pushGoogle);
         web.addJavascriptInterface(new Bridge(), "Android");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
@@ -215,8 +219,49 @@ public class MainActivity extends Activity {
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
     }
 
-    /** Methods the connect page can call. Only the app's own connect page may change the server. */
+    /** True while the page on screen comes from the server the app is set to (not the connect page). */
+    private boolean onServerPage() {
+        String current = web.getUrl();
+        if (current == null || onConnectPage()) return false;
+        try {
+            return sameOrigin(Uri.parse(current), Uri.parse(serverUrl()));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Hands the finished Google result (name, picture, channels; never the access token) to the page. */
+    private void pushGoogle(final String json) {
+        runOnUiThread(() -> {
+            if (web == null || !onServerPage()) return;
+            web.evaluateJavascript("window.__pwGoogle&&window.__pwGoogle(" + JSONObject.quote(json) + ")", null);
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (google != null && google.onActivityResult(requestCode, resultCode, data)) return;
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    /** Methods the web app can call. Only the app's own connect page may change the server. */
     public class Bridge {
+        /** "Sign in with Google": Google's own account and consent screens open on top of the app. */
+        @JavascriptInterface
+        public void googleSignIn() {
+            runOnUiThread(() -> {
+                if (onServerPage()) google.start(true);
+            });
+        }
+
+        /** Quiet refresh of the name and channels. Never shows a screen. */
+        @JavascriptInterface
+        public void googleRefresh() {
+            runOnUiThread(() -> {
+                if (onServerPage()) google.start(false);
+            });
+        }
+
         @JavascriptInterface
         public void openSettings() {
             runOnUiThread(() -> showConnect(null));
