@@ -19,6 +19,7 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -50,6 +51,8 @@ public class MainActivity extends Activity {
     private WebView web;
     private String[] pendingDownload; // url, contentDisposition, mimeType
     private GoogleAuth google;
+    private ValueCallback<Uri[]> fileCallback; // the photo picker for stories
+    private static final int FILE_REQUEST = 4243;
 
     // full-screen video
     private View customView;
@@ -183,6 +186,21 @@ public class MainActivity extends Activity {
             hideCustomView();
         }
 
+        // "Choose a photo" buttons in the web app (stories) open the phone's own picker.
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (fileCallback != null) fileCallback.onReceiveValue(null);
+            fileCallback = callback;
+            try {
+                startActivityForResult(params.createIntent(), FILE_REQUEST);
+            } catch (Exception e) {
+                fileCallback = null;
+                callback.onReceiveValue(null);
+                return false;
+            }
+            return true;
+        }
+
         // The default poster can crash on some phones; a 1x1 picture avoids it.
         @Override
         public Bitmap getDefaultVideoPoster() {
@@ -240,6 +258,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == FILE_REQUEST) {
+            if (fileCallback != null) {
+                fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+                fileCallback = null;
+            }
+            return;
+        }
         if (google != null && google.onActivityResult(requestCode, resultCode, data)) return;
         super.onActivityResult(requestCode, resultCode, data);
     }
@@ -251,6 +276,22 @@ public class MainActivity extends Activity {
         public void googleSignIn() {
             runOnUiThread(() -> {
                 if (onServerPage()) google.start(true);
+            });
+        }
+
+        /** Like ("like") or un-like ("none") a video on the person's YouTube account. */
+        @JavascriptInterface
+        public void googleRate(final String id, final String value) {
+            runOnUiThread(() -> {
+                if (onServerPage()) google.rate(id == null ? "" : id, value == null ? "" : value);
+            });
+        }
+
+        /** Quietly checks whether a video is already liked. */
+        @JavascriptInterface
+        public void googleRating(final String id) {
+            runOnUiThread(() -> {
+                if (onServerPage()) google.checkRating(id == null ? "" : id);
             });
         }
 
@@ -346,6 +387,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        CookieManager.getInstance().flush(); // keeps the Friends sign-in if the app is closed
         web.onPause();
     }
 

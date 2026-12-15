@@ -35,6 +35,7 @@ final class YouTubeApi {
     private static final Pattern CHANNEL_ID = Pattern.compile("^UC[\\w-]{22}$");
     // pictures are only taken from Google's own image hosts
     private static final Pattern IMAGE_URL = Pattern.compile("^https://(yt3\\.ggpht\\.com|yt3\\.googleusercontent\\.com|lh3\\.googleusercontent\\.com)/[^\\s\"'<>]{1,400}$");
+    private static final Pattern VIDEO_ID = Pattern.compile("^[\\w-]{11}$");
     private static final int PAGES = 3;
     private static final int PAGE_SIZE = 50;
 
@@ -130,17 +131,52 @@ final class YouTubeApi {
 
     /** One GET with the bearer token. When emptyOn404 is set, a 404 gives null instead of an error. */
     private JSONObject get(String path, String token, boolean emptyOn404) throws ApiError {
+        return request("GET", path, token, emptyOn404);
+    }
+
+    /** Likes (rating "like") or un-likes (rating "none") a video on the person's YouTube account. */
+    void rate(String token, String videoId, String rating) throws ApiError {
+        if (!VIDEO_ID.matcher(videoId).matches() || !("like".equals(rating) || "none".equals(rating))) {
+            throw new ApiError("FAILED", "That video cannot be rated.");
+        }
+        request("POST", "/videos/rate?id=" + videoId + "&rating=" + rating, token, false);
+    }
+
+    /** "like" or "none" for one video. A person without a YouTube channel just gets "none". */
+    String getRating(String token, String videoId) throws ApiError {
+        if (!VIDEO_ID.matcher(videoId).matches()) return "none";
+        JSONObject j = request("GET", "/videos/getRating?id=" + videoId, token, true);
+        JSONArray items = j == null ? null : j.optJSONArray("items");
+        try {
+            if (items != null && items.length() > 0) {
+                return "like".equals(items.getJSONObject(0).optString("rating", "none")) ? "like" : "none";
+            }
+        } catch (JSONException ignored) {
+            // fall through
+        }
+        return "none";
+    }
+
+    /** One call with the bearer token. When emptyOn404 is set, a 404 gives null instead of an error. */
+    private JSONObject request(String method, String path, String token, boolean emptyOn404) throws ApiError {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(base + path).openConnection();
+            c.setRequestMethod(method);
             c.setConnectTimeout(15000);
             c.setReadTimeout(20000);
             c.setRequestProperty("Authorization", "Bearer " + token);
             c.setRequestProperty("Accept", "application/json");
+            if ("POST".equals(method)) {
+                // Google wants an explicit empty body (Content-Length: 0) on these calls
+                c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(0);
+                c.getOutputStream().close();
+            }
             int status = c.getResponseCode();
             String text = read(status >= 400 ? c.getErrorStream() : c.getInputStream());
             if (status >= 200 && status < 300) {
-                return new JSONObject(text);
+                return text.trim().isEmpty() ? new JSONObject() : new JSONObject(text);
             }
             if (status == 404 && emptyOn404) return null;
             throw explain(status, text);
@@ -194,7 +230,7 @@ final class YouTubeApi {
             return new ApiError("QUOTA", "Google's daily limit for this app is used up. Try again tomorrow.");
         }
         if (lower.contains("insufficientpermissions") || lower.contains("insufficient authentication scopes")) {
-            return new ApiError("PERMISSION", "Allow Pulsewave to see your YouTube subscriptions, then sign in again.");
+            return new ApiError("PERMISSION", "Allow Pulsewave to use your YouTube account, then sign in again.");
         }
         return new ApiError("FAILED", "Google would not share your subscriptions (error " + status + ").");
     }

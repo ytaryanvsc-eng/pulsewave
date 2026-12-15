@@ -1,5 +1,5 @@
-const CACHE = 'pulsewave-v5';
-const SHELL = ['/', '/styles.css', '/app.js', '/manifest.webmanifest', '/icons/icon.svg', '/fonts/inter.woff2'];
+const CACHE = 'pulsewave-v6';
+const SHELL = ['/', '/styles.css', '/app.js', '/social.js', '/manifest.webmanifest', '/icons/icon.svg', '/fonts/inter.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

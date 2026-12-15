@@ -38,6 +38,7 @@ const crypto = require('crypto');
   }
 })();
 const account = require('./account');
+const social = require('./social');
 
 // ---------- config ----------
 const PORT = Number(process.env.PORT || 3000);
@@ -500,6 +501,7 @@ app.get('/api/suggest', rateLimit({ windowMs: 60000, max: 150 }), async (req, re
 });
 
 account.register(app, { rateLimit });
+social.register(app, { rateLimit });
 
 // ---------- download jobs ----------
 const jobs = new Map();

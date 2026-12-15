@@ -20,9 +20,12 @@ import java.util.Collections;
  * Google sign-in through Google Play services, using the app's own Android OAuth client
  * (package app.pulsewave + the SHA-1 of the signing key). No client secret is involved.
  *
- * It asks for one read-only permission: seeing the person's YouTube account. The access token is used
- * here to read the name, picture and subscriptions (see YouTubeApi) and never goes to the web page.
- * The finished result is handed to the listener as a JSON string.
+ * It asks for one permission: using the person's YouTube account (reading subscriptions and liking
+ * videos). The access token is used here and never goes to the web page: the page only receives the
+ * finished result, as a JSON string.
+ *
+ * One job runs at a time. A job is "load" (name, picture, channels), "rate" (like or un-like a video)
+ * or "rating" (is this video already liked?).
  */
 final class GoogleAuth {
 
@@ -31,14 +34,23 @@ final class GoogleAuth {
     }
 
     static final int REQUEST_CODE = 4242;
-    private static final String SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
+    private static final String SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl";
     static final String API_BASE = "https://www.googleapis.com/youtube/v3";
 
     private final Activity activity;
     private final Listener listener;
+
     private volatile boolean busy;
+    // the job that is running
+    private volatile String kind = "load";
     private volatile boolean interactive;
-    private volatile boolean pendingScreen;
+    private volatile String videoId = "";
+    private volatile String rating = "";
+    // a job that arrived while another one was running
+    private volatile String pendingKind;
+    private volatile boolean pendingInteractive;
+    private volatile String pendingVideo = "";
+    private volatile String pendingRating = "";
 
     GoogleAuth(Activity activity, Listener listener) {
         this.activity = activity;
@@ -50,13 +62,35 @@ final class GoogleAuth {
      *                   false for a quiet refresh: if Google would need a screen, nothing happens.
      */
     void start(boolean withScreen) {
+        run("load", withScreen, "", "");
+    }
+
+    /** Like ("like") or un-like ("none") a video. Google may ask for permission the first time. */
+    void rate(String id, String value) {
+        run("rate", true, id, value);
+    }
+
+    /** Quietly find out whether a video is already liked. */
+    void checkRating(String id) {
+        run("rating", false, id, "");
+    }
+
+    private void run(String jobKind, boolean withScreen, String id, String value) {
         if (busy) {
-            // a quiet refresh is still running and the person just tapped "Sign in": do it right after
-            if (withScreen) pendingScreen = true;
+            // keep the most important waiting job: one that may show a screen beats a quiet one
+            if (pendingKind == null || withScreen || !pendingInteractive) {
+                pendingKind = jobKind;
+                pendingInteractive = withScreen;
+                pendingVideo = id;
+                pendingRating = value;
+            }
             return;
         }
         busy = true;
+        kind = jobKind;
         interactive = withScreen;
+        videoId = id;
+        rating = value;
         try {
             AuthorizationRequest request = AuthorizationRequest.builder()
                     .setRequestedScopes(Collections.singletonList(new Scope(SCOPE)))
@@ -112,17 +146,34 @@ final class GoogleAuth {
             finish(error("FAILED", "Google did not give Pulsewave access."));
             return;
         }
+        final String job = kind;
+        final String id = videoId;
+        final String value = rating;
         new Thread(() -> {
             String json;
             try {
-                JSONObject data = new YouTubeApi(API_BASE).load(token);
+                YouTubeApi api = new YouTubeApi(API_BASE);
+                JSONObject data;
+                if ("rate".equals(job)) {
+                    api.rate(token, id, value);
+                    data = new JSONObject();
+                    data.put("id", id);
+                    data.put("rating", value);
+                } else if ("rating".equals(job)) {
+                    data = new JSONObject();
+                    data.put("id", id);
+                    data.put("rating", api.getRating(token, id));
+                } else {
+                    data = api.load(token);
+                }
                 data.put("ok", true);
+                data.put("kind", job);
                 data.put("interactive", interactive);
                 json = data.toString();
             } catch (YouTubeApi.ApiError e) {
                 json = error(e.code, e.getMessage());
             } catch (Exception e) {
-                json = error("FAILED", "Something went wrong while reading your channels.");
+                json = error("FAILED", "Something went wrong while talking to YouTube.");
             }
             finish(json);
         }, "pulsewave-google").start();
@@ -161,6 +212,8 @@ final class GoogleAuth {
         try {
             JSONObject o = new JSONObject();
             o.put("ok", false);
+            o.put("kind", kind);
+            o.put("id", videoId);
             o.put("interactive", interactive);
             o.put("code", code);
             o.put("message", message);
@@ -173,9 +226,16 @@ final class GoogleAuth {
     private void finish(String json) {
         busy = false;
         listener.onResult(json);
-        if (pendingScreen) {
-            pendingScreen = false;
-            activity.runOnUiThread(() -> start(true));
+        final String next = pendingKind;
+        if (next != null) {
+            final boolean screen = pendingInteractive;
+            final String id = pendingVideo;
+            final String value = pendingRating;
+            pendingKind = null;
+            pendingInteractive = false;
+            pendingVideo = "";
+            pendingRating = "";
+            activity.runOnUiThread(() -> run(next, screen, id, value));
         }
     }
 }

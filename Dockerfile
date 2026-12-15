@@ -15,9 +15,9 @@ COPY package.json ./
 RUN npm install --omit=dev
 COPY . .
 
-ENV PORT=3000 DOWNLOAD_DIR=/data/downloads
+ENV PORT=3000 DOWNLOAD_DIR=/data/downloads DATA_DIR=/data/pulsewave
 VOLUME /data
 EXPOSE 3000
 USER node
-RUN mkdir -p /data/downloads
+RUN mkdir -p /data/downloads /data/pulsewave
 CMD ["node", "server.js"]

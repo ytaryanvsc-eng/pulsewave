@@ -62,6 +62,8 @@
     prefs: Object.assign({ mp3: '192', mp4: '720' }, store.get('pw.prefs', {})),
     recent: store.get('pw.recent', []),
     history: store.get('pw.history', []),
+    likes: store.get('pw.likes', {}),
+    social: false, // a Friends screen (messages, people, new story) is open
     subs: store.get('pw.subs', []),
     autoplay: store.get('pw.autoplay', true) !== false,
     search: { open: false, mode: 'typing', q: '', items: [], n: 0, ctl: null },
@@ -101,7 +103,7 @@
     toasts: $('#toasts'), banners: $('#banners'), installRow: $('#installRow'), serverRow: $('#serverRow'),
     bg: $('.bg'), meBtn: $('#meBtn'), youCard: $('#youCard'), signin: $('#signin'), hisCount: $('#hisCount'),
     forYou: $('#forYou'), chStrip: $('#chStrip'), shorts: $('#shorts'), shPager: $('#shPager'),
-    autoplay2: $('#autoplay2'), glassSwitch: $('#glassSwitch'),
+    autoplay2: $('#autoplay2'), glassSwitch: $('#glassSwitch'), wLike: $('#wLike'), wSend: $('#wSend'),
   };
 
   const persistDownloads = () => store.set('pw.downloads', state.downloads.slice(0, 50));
@@ -133,7 +135,7 @@
     if (init.method !== 'GET') { init.headers = { 'Content-Type': 'application/json', 'X-Pulsewave': '1' }; init.body = JSON.stringify(opts.body || {}); }
     const r = await fetch(path, init);
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Try again.'), { status: r.status });
+    if (!r.ok) throw Object.assign(new Error(data.error || 'Something went wrong. Try again.'), { status: r.status, code: data.code });
     return data;
   }
   const errInfo = (e, title) => (e instanceof TypeError
@@ -480,6 +482,7 @@
     let r;
     try { r = JSON.parse(raw); } catch { return; }
     if (!r || typeof r !== 'object') return;
+    if (r.kind === 'rate' || r.kind === 'rating') { onRateResult(r); return; }
     if (r.interactive && state.signin.stage === 'starting') resetSignin();
     if (!r.interactive && !state.account.signedIn) return; // a quiet refresh that finished after Sign out
     if (r.ok) {
@@ -562,6 +565,45 @@
     }
     const copied = await copyText(url);
     toast(copied ? 'Link copied.' : 'Could not copy the link.', copied ? 'ok' : 'bad');
+  }
+
+  /* ---------- likes: kept on this phone, and sent to YouTube when signed in through the Android app ---------- */
+  const isLiked = (id) => !!state.likes[id];
+  function paintLikes() {
+    $$('[data-like]').forEach((b) => {
+      const on = isLiked(b.dataset.like);
+      b.setAttribute('aria-pressed', String(on));
+      b.classList.toggle('is-liked', on);
+      const lbl = $('.lbl', b);
+      if (lbl) lbl.textContent = on ? 'Liked' : 'Like';
+    });
+  }
+  function setLike(id, on, sync = true) {
+    if (on) state.likes[id] = 1; else delete state.likes[id];
+    const keys = Object.keys(state.likes);
+    if (keys.length > 500) delete state.likes[keys[0]];
+    store.set('pw.likes', state.likes);
+    paintLikes();
+    if (!sync) return;
+    if (NATIVE_GOOGLE && state.account.signedIn) {
+      try { window.Android.googleRate(id, on ? 'like' : 'none'); } catch { /* an older app without likes */ }
+    } else if (on && !store.get('pw.likeHint', false)) {
+      store.set('pw.likeHint', true);
+      toast(NATIVE_GOOGLE ? 'Liked here. Sign in with Google (You tab) to send likes to YouTube too.' : 'Liked here. Likes reach YouTube only when you sign in with Google in the Android app.', 'info');
+    }
+  }
+  const toggleLike = (id) => { if (ID_RE.test(String(id))) setLike(id, !isLiked(id)); };
+  function askRating(id) {
+    if (!NATIVE_GOOGLE || !state.account.signedIn) return;
+    try { window.Android.googleRating(id); } catch { /* an older app */ }
+  }
+  function onRateResult(r) {
+    if (r.kind === 'rating') {
+      // a like made on YouTube shows up here; an unlike elsewhere is not copied (it could be a like that only lives here)
+      if (r.ok && ID_RE.test(String(r.id)) && r.rating === 'like' && !isLiked(r.id)) setLike(r.id, true, false);
+      return;
+    }
+    if (!r.ok) toast(`Saved in Pulsewave, but not on YouTube. ${String(r.message || '')}`.trim().slice(0, 300), r.code === 'CANCELLED' ? 'info' : 'bad');
   }
 
   /* ---------- screens (tabs) ---------- */
@@ -1073,6 +1115,9 @@
     wantAvatar(chIdNow(), true);
     els.wChName.textContent = channel || 'Channel';
     els.wChSub.textContent = info ? fmtSubs(info.subscribers) : '';
+    els.wLike.dataset.like = it.id;
+    els.wSend.dataset.send = it.id;
+    paintLikes();
     els.wYt.href = watchUrl(it.id);
     els.wErrYt.href = watchUrl(it.id);
     paintSub();
@@ -1125,7 +1170,7 @@
   // one place that decides which parts of the page can be reached, scrolled and focused
   function syncChrome() {
     const full = state.watchOpen && !state.mini;
-    const modal = full || state.search.open;
+    const modal = full || state.search.open || state.social;
     els.watch.classList.toggle('open', state.watchOpen);
     els.watch.classList.toggle('mini', state.watchOpen && state.mini);
     document.body.classList.toggle('has-mini', state.watchOpen && state.mini);
@@ -1137,7 +1182,7 @@
     els.shorts.inert = !inShorts || modal;
     els.app.inert = modal || inShorts;
     els.nav.inert = modal;
-    els.watch.inert = !state.watchOpen || state.search.open;
+    els.watch.inert = !state.watchOpen || state.search.open || state.social;
     els.spage.inert = !state.search.open;
     els.wExpand.tabIndex = state.watchOpen && state.mini ? 0 : -1;
     paintMiniControls();
@@ -1157,6 +1202,7 @@
     W = { item, info: null, next: [], token: ++watchToken };
     const token = W.token;
     addHistory(item);
+    askRating(item.id);
     paintWatch();
     els.wBody.scrollTop = 0;
     mountPlayer(item.id);
@@ -1364,6 +1410,8 @@
           <p class="sh-title">${esc(it.title)}</p>
         </div>
         <div class="sh-rail">
+          <button class="ibtn glass${isLiked(it.id) ? ' is-liked' : ''}" type="button" data-like="${it.id}" aria-pressed="${isLiked(it.id)}" aria-label="Like this Short">${icon('thumbs-up')}</button>
+          <button class="ibtn glass" type="button" data-send="${it.id}" aria-label="Send this Short to a friend">${icon('send')}</button>
           <button class="ibtn glass" type="button" data-dl="${it.id}" aria-label="Download this Short">${icon('download')}</button>
           <button class="ibtn glass" type="button" data-sh="share" data-id="${it.id}" aria-label="Share this Short">${icon('share')}</button>
           <a class="ibtn glass" href="${shortUrl(it.id)}" target="_blank" rel="noopener" aria-label="Open on YouTube">${icon('external')}</a>
@@ -1419,6 +1467,7 @@
     if (state.view !== 'shorts' || Number.isNaN(i)) return;
     if (SH.active === i && (SH.frame || SH.mountT)) return;
     SH.active = i;
+    if (SH.items[i]) askRating(SH.items[i].id);
     $$('.sh-page', els.shPager).forEach((pg) => { pg.inert = Number(pg.dataset.i) !== i; });
     unmountShort();
     clearTimeout(SH.mountT);
@@ -1776,6 +1825,12 @@
       if (it) openSheet(it);
       return;
     }
+    if ((el = t.closest('[data-like]'))) { toggleLike(el.dataset.like); return; }
+    if ((el = t.closest('[data-send]'))) {
+      const it = itemById(el.dataset.send);
+      if (window.Social) window.Social.sendVideo(el.dataset.send, it ? it.title : '');
+      return;
+    }
     if ((el = t.closest('[data-ch]'))) { openChannel(el.dataset.ch, el.dataset.name || ''); return; }
     if ((el = t.closest('[data-sub]'))) { toggleSub(el.dataset.sub, el.dataset.name || ''); return; }
     if ((el = t.closest('[data-cat]'))) { setCat(el.dataset.cat); return; }
@@ -1807,7 +1862,9 @@
   document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.style.visibility = 'hidden'; }, true);
 
   // Used by the Android app's back button (and Esc): returns true when the page handled it.
+  const backHooks = [];
   window.__pwBack = () => {
+    for (const h of backHooks) if (h()) return true;
     if (state.sheet) { closeSheet(); return true; }
     if (state.search.open) { searchBack(); return true; }
     if (state.watchOpen && !state.mini) { minimizeWatch(); return true; }
@@ -1872,6 +1929,18 @@
     } catch { /* offline: the lists explain it */ }
   }
 
+  /* ---------- what the Friends screens (social.js) may use ---------- */
+  window.PW = {
+    api, esc, icon, toast, store, $, $$, reduce, hueOf, firstChar, thumbOf, ID_RE, copyText,
+    nativeGoogle: NATIVE_GOOGLE,
+    onBack: (fn) => backHooks.push(fn),
+    setSocialOpen(on) { state.social = !!on; syncChrome(); },
+    openVideo(id, title) { state.social = false; syncChrome(); openWatch(itemById(id) || { id, title: title || 'Untitled' }); },
+    goHome() { state.social = false; syncChrome(); goView('home'); },
+    view: () => state.view,
+  };
+  document.dispatchEvent(new Event('pw-ready'));
+
   /* ---------- boot ---------- */
   if (hasSignals()) state.cat = 'foryou';
   renderCats();
@@ -1880,6 +1949,7 @@
   renderYou();
   paintAutoplay();
   paintGlass();
+  paintLikes();
   syncChrome();
   state.downloads.filter(isActive).forEach(follow);
   health();

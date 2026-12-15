@@ -22,7 +22,7 @@ Watch YouTube videos inside the app, search for anything, and save songs as **MP
 
 ## Sign in with your Google account
 
-Signing in brings your YouTube subscriptions into Pulsewave: your channels, with their logos, appear in the Subscriptions tab and drive **For you**. Pulsewave only gets **read-only** access. It can't post, subscribe, like or delete anything for you. Subscribing to a channel inside Pulsewave is saved on your phone only.
+Signing in brings your YouTube subscriptions into Pulsewave: your channels, with their logos, appear in the Subscriptions tab and drive **For you**. Pulsewave reads your subscriptions and, in the Android app, can **like videos for you** when you tap Like. It never posts, comments, subscribes or deletes anything. Subscribing to a channel inside Pulsewave is saved on your phone only. In a browser, sign-in is read-only and Likes stay on this phone.
 
 Google doesn't let any app sign people in without the app being registered in Google Cloud, so there is a one-time setup (about 10 minutes, free). Until you do it, the **You** tab offers a profile with just your name on this phone instead.
 
@@ -32,12 +32,12 @@ The app signs in with Google's own account picker, the same as other apps on you
 
 1. Open <https://console.cloud.google.com> and create a project.
 2. **APIs & Services → Library**: enable **YouTube Data API v3**.
-3. **OAuth consent screen** (or **Google Auth Platform**): choose **External**, fill in the app name and your email, and add your own Google account under **Test users**. Under **Data access**, add the scope `.../auth/youtube.readonly`.
+3. **OAuth consent screen** (or **Google Auth Platform**): choose **External**, fill in the app name and your email, and add your own Google account under **Test users**. Under **Data access**, add the scope `.../auth/youtube.force-ssl` (this is the one YouTube requires for reading subscriptions and liking videos). If you set up an earlier version with `youtube.readonly`, add this scope too, then sign out and back in so Google asks again.
 4. **Credentials → Create credentials → OAuth client ID**, application type **Android**:
    - Package name: `app.pulsewave`
    - SHA-1 certificate fingerprint: `8E:77:FF:0E:76:25:6A:55:A3:08:AA:B6:4C:FA:51:C0:38:7B:AB:1A` (the key in `android/keystore/pulsewave.jks`; if you replace that key, use its SHA-1 instead. Get it with `keytool -list -v -keystore android/keystore/pulsewave.jks -storepass pulsewave -alias pulsewave`)
 5. Build and install a new APK (`bash termux/get-apk.sh`). Older APKs can't do this sign-in.
-6. Open the app, then **You → Sign in with Google**. Choose your account. Google may say the app isn't verified: tap **Advanced**, then **Go to Pulsewave**, then allow read-only access.
+6. Open the app, then **You → Sign in with Google**. Choose your account. Google may say the app isn't verified: tap **Advanced**, then **Go to Pulsewave**, then allow access to your YouTube account.
 
 If the sign-in fails, the app says why. "Google does not recognise this app" means the package name or SHA-1 on the Android client doesn't match this APK. "Could not finish the sign-in" usually means your account isn't listed as a test user. "Turn on YouTube Data API v3" means step 2 was skipped, or it was done in a different project than the client.
 
@@ -60,6 +60,25 @@ Good to know:
 - While the Google project is in **Testing** mode, Google ends the browser sign-in after 7 days, and the app may ask you to allow access again. Publish the consent screen in the Google console to avoid that.
 - The browser sign-in only works on the phone or computer that runs the server. To change that on a server you trust, set `ACCOUNT_ALLOW_REMOTE=1`, and only behind HTTPS and a login.
 - **Sign out** in the You tab forgets the sign-in on this phone. To also take back Pulsewave's access, remove it at <https://myaccount.google.com/permissions>.
+
+## Friends: stories, likes and messages
+
+Pulsewave has an Instagram-style layer for you and your friends:
+
+- **Stories**: share a photo or a line of text. It disappears after 24 hours. People who follow you see it in the row at the top of Home, can like it, and you can see who looked and who liked.
+- **Messages**: chat one to one, and send a video or Short straight from the watch screen. Tap the chat icon at the top of Home.
+- **Likes**: the Like button on videos and Shorts. In the Android app, signed in with Google, it likes the video on your real YouTube account. Without that (browser, or not signed in) it is saved on this phone only.
+
+### Host it for your friends
+
+Friends only connects people who use the **same Pulsewave server**. Everyone installs the APK, taps **Connect**, and enters the same server address. So one person has to run a server the others can reach (see "Put it online (HTTPS)" below). A server on your phone in Termux is only reachable by you.
+
+- Keep `DATA_DIR` on a disk that survives restarts, or accounts and stories vanish. Many free hosts wipe their disk on every restart. The Docker image keeps it in `/data/pulsewave`.
+- Set `SOCIAL_INVITE_CODE` and share it only with friends. Anyone with the address can otherwise create an account.
+- Use HTTPS. Passwords and messages travel over this connection.
+- Messages are **not end-to-end encrypted**: whoever runs the server can read them. There are no push notifications; the app checks for new messages while it is open.
+- It is built for small groups. Moderation is limited to inviting people and blocking.
+- Stories are photos and text only. Photos are resized and their location details removed.
 
 ## How it works
 
@@ -211,6 +230,10 @@ Put Caddy, nginx or Cloudflare Tunnel in front for HTTPS. Don't expose it to the
 | `SUGGEST_URL` | Google's YouTube suggestions | Where search-as-you-type suggestions come from |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | none | Turns on **Sign in with Google** (see above) |
 | `DATA_DIR` | `./data` | Where the saved Google sign-in is kept |
+| `SOCIAL_INVITE_CODE` | none | If set, people need this code to create a Friends account |
+| `SOCIAL_MAX_USERS` | `500` | Most Friends accounts on this server |
+| `SOCIAL_STORY_TTL_MIN` | `1440` | Minutes a story stays up (24 hours) |
+| `SOCIAL_DISABLED` | off | Set to `1` to turn Friends off |
 | `ACCOUNT_ALLOW_REMOTE` | off | Set to `1` to allow signing in from other devices than the one running the server |
 
 You can put these as `NAME=value` lines in a file called `.env` next to `server.js`. Real environment variables win over the file.
@@ -236,6 +259,7 @@ You can put these as `NAME=value` lines in a file called `.env` next to `server.
 
 ```
 server.js             API: search, home feed, video details, related, channel, channel logos, Shorts, suggestions, downloads, progress stream, file serving
+social.js            Friends: accounts, stories, likes, messages (JSON store in DATA_DIR)
 account.js           Google sign-in (device flow, read-only) and the YouTube subscriptions list
 public/               The web app (index.html, styles.css, app.js, service worker, Inter font)
 termux/               setup.sh, start.sh (run the server on Android) and get-apk.sh (build the APK)
