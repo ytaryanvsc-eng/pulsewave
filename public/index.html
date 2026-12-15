@@ -45,6 +45,11 @@
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
   <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.42" x2="8.59" y1="6.51" y2="10.49"/></symbol>
   <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="i-trending" viewBox="0 0 24 24"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
   <symbol id="i-shorts" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="4"/><path d="m10.5 9.2 3.6 2.8-3.6 2.8z"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><path d="M18 20a6 6 0 0 0-12 0"/><circle cx="12" cy="10" r="4"/><circle cx="12" cy="12" r="10"/></symbol>
@@ -74,6 +79,7 @@
       <span class="word">Pulsewave</span>
     </a>
     <div class="top-actions">
+      <button class="ibtn" id="createBtn" type="button" aria-label="Create a video"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg></button>
       <button class="ibtn" id="msgBtn" type="button" aria-label="Messages" hidden><svg class="ic" aria-hidden="true"><use href="#i-message"/></svg><i class="dot" id="msgDot" hidden></i></button>
       <button class="ibtn" id="openSearch" type="button" aria-label="Search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button>
       <button class="me-btn" id="meBtn" type="button" aria-label="You"><span class="av me" id="meAv" data-me></span></button>
@@ -113,6 +119,7 @@
       <div class="page-head"><h2>You</h2></div>
       <div class="you-card surface" id="youCard"></div>
       <div class="menu surface" id="friendsCard" hidden></div>
+      <div class="menu surface" id="extrasCard"></div>
       <div class="signin surface" id="signin" hidden></div>
       <div class="menu surface" id="youMenu">
         <button class="menu-row" id="goHistory" type="button">
@@ -244,6 +251,7 @@
         <button class="act" id="wDl" type="button"><svg class="ic sm" aria-hidden="true"><use href="#i-download"/></svg><span class="lbl">Download</span></button>
         <button class="btn" id="wShare" type="button"><svg class="ic sm" aria-hidden="true"><use href="#i-share"/></svg>Share</button>
         <button class="btn" id="wSend" type="button"><svg class="ic sm" aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+        <button class="btn" id="wStory" type="button"><svg class="ic sm" aria-hidden="true"><use href="#i-image"/></svg>Story</button>
         <a class="btn" id="wYt" target="_blank" rel="noopener"><svg class="ic sm" aria-hidden="true"><use href="#i-external"/></svg>YouTube</a>
       </div>
 
@@ -252,6 +260,17 @@
         <button class="btn text" id="wMore" type="button" aria-expanded="false">More</button>
       </div>
     </div>
+
+    <section class="w-comments" id="wComments" aria-label="Comments" hidden>
+      <h2 class="label" id="wcTitle">Comments</h2>
+      <p class="w-cm-note" id="wcNote" hidden></p>
+      <form class="w-cm-form" id="wcForm" hidden>
+        <label class="sr" for="wcIn">Write a comment</label>
+        <textarea class="so-input" id="wcIn" rows="1" maxlength="10000" placeholder="Add a comment" enterkeyhint="send"></textarea>
+        <button class="ibtn primary" type="submit" aria-label="Post comment"><svg class="ic" aria-hidden="true"><use href="#i-send"/></svg></button>
+      </form>
+      <div class="w-cm-list" id="wcList"></div>
+    </section>
 
     <div class="w-next">
       <div class="row-head">
@@ -286,6 +305,7 @@
 
 <!-- FRIENDS: messages, people, new story. Drawn by social.js -->
 <section class="social" id="social" aria-label="Friends" inert></section>
+<section class="social" id="studio" aria-label="Create and tools" inert></section>
 
 <!-- STORIES: full-screen viewer. Drawn by social.js -->
 <section class="storyview" id="storyView" aria-label="Story" role="dialog" aria-modal="true" hidden inert></section>
@@ -323,5 +343,6 @@
 <noscript><p style="padding:24px">Pulsewave needs JavaScript to run.</p></noscript>
 <script src="/app.js" defer></script>
 <script src="/social.js" defer></script>
+<script src="/studio.js" defer></script>
 </body>
 </html>

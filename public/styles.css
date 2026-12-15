@@ -619,7 +619,7 @@ html[data-glass=off] .toast{background:var(--accent)}
    ========================================================================== */
 
 /* Friends features stay hidden until the server says they are on */
-body:not(.social-on) [data-send],body:not(.social-on) #wSend{display:none}
+body:not(.social-on) [data-send],body:not(.social-on) [data-story],body:not(.social-on) #wSend,body:not(.social-on) #wStory{display:none}
 
 /* header message button + unread dot */
 #msgBtn{position:relative}
@@ -635,8 +635,11 @@ body:not(.social-on) [data-send],body:not(.social-on) #wSend{display:none}
 .w-actions{grid-template-columns:repeat(6,minmax(0,1fr))}
 .w-actions>*{grid-column:span 2;min-width:0}
 .w-actions>*:nth-child(n+4){grid-column:span 3}
-body:not(.social-on) .w-actions>#wYt{grid-column:span 6}
-@media (max-width:340px){.word{display:none}}
+.w-actions>#wYt{grid-column:span 6}
+@media (max-width:380px){
+  .word{display:none}
+  .top-actions{gap:6px}
+}
 
 /* Shorts rail: five buttons need to fit short (landscape) screens */
 @media (max-height:520px){
@@ -783,3 +786,70 @@ textarea.so-input{height:auto;min-height:52px;padding:14px 18px;border-radius:va
 .so-title.who .av{flex:none}
 .so-title.who span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sv-panel{background:rgba(255,255,255,.97)}
+
+/* ==========================================================================
+   Create, comments, subscriber counts, About, music and video stories
+   ========================================================================== */
+
+/* comments under the watch sheet */
+.w-comments{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.w-comments[hidden]{display:none}
+.w-comments .label{margin:0 4px 8px}
+.w-cm-note{margin:0 4px 10px;font-size:13px;line-height:1.5;color:var(--muted)}
+.w-cm-note[hidden]{display:none}
+.w-cm-form{display:flex;align-items:flex-end;gap:8px;margin:0 0 12px}
+.w-cm-form[hidden]{display:none}
+.w-cm-form .so-input{flex:1;min-width:0;height:48px;padding:12px 18px;resize:none}
+.w-cm-form .ibtn{width:48px;height:48px}
+.w-cm-list{display:grid;gap:4px}
+.w-cm{display:grid;grid-template-columns:36px minmax(0,1fr);gap:12px;padding:10px 4px;align-items:start}
+.w-cm-body{min-width:0}
+.w-cm-head{margin:0;font-size:13px;line-height:1.3}
+.w-cm-head small{color:var(--muted);font-size:12px}
+.w-cm-text{margin:3px 0 0;font-size:14px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.w-cm-like{display:inline-flex;align-items:center;gap:6px;margin:4px 0 0;font-size:12px;color:var(--muted)}
+
+/* music in a story composer */
+.so-music{display:grid;gap:8px}
+#cMusicPanel{display:grid;gap:8px}
+#cMusicPanel[hidden]{display:none}
+.so-music-chip{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 6px 0 14px;border-radius:var(--r-pill);background:var(--glass-strong);border:1px solid var(--edge);font-size:14px;font-weight:600}
+.so-music-chip span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.so-music-chip .ibtn{width:36px;height:36px}
+.so-music-chip:empty{display:none}
+
+/* story viewer: music link and shared videos */
+.sv-music{position:absolute;z-index:3;left:12px;right:12px;bottom:calc(136px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:8px;min-width:0;padding:10px 16px;border-radius:var(--r-pill);background:rgba(11,13,26,.72);color:#fff;font-size:14px;font-weight:600;text-decoration:none}
+.sv-music span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sv-music .ic{flex:none}
+.sv-video{position:absolute;z-index:2;left:50%;top:50%;transform:translate(-50%,-50%);width:min(84%,340px);display:grid;justify-items:center;gap:14px;color:#fff;text-align:center;background:none}
+.sv-video img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:var(--r-thumb);background:#1b2140}
+.sv-video-title{font:700 18px/1.3 "Inter",sans-serif;overflow-wrap:anywhere}
+.sv-video-go{display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 18px;border-radius:var(--r-pill);background:#fff;color:#0b0d1a;font:600 14px/1 "Inter",sans-serif}
+
+/* Create studio */
+.st-lead{margin:4px 4px 12px;font-size:14px;line-height:1.5;color:var(--muted)}
+.st-count{font-weight:500;color:var(--faint);font-size:12px}
+.st-area{height:auto;min-height:120px;padding:14px 18px;border-radius:var(--r-surface);resize:vertical}
+.st-kids{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px;font-weight:500;color:var(--ink)}
+.st-kids input{width:20px;height:20px;accent-color:var(--accent)}
+.st-chip-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:4px}
+.st-chip{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 14px;border-radius:var(--r-pill);background:var(--glass-strong);border:1px solid var(--edge);font:500 14px/1 "Inter",sans-serif;color:var(--ink)}
+.st-chip:hover,.st-chip:active{background:var(--hover)}
+.st-grow{display:grid;gap:8px}
+.st-checks{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.st-check-row{display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;align-items:start;padding:12px 14px;border-radius:var(--r-inner);background:var(--glass);border:1px solid var(--edge);font-size:14px;line-height:1.45;color:var(--ink)}
+.st-check-row .ic{margin-top:2px}
+.st-check-row.ok .ic{color:#1f6b3a}
+.st-check-row.warn .ic{color:#8a4b00}
+.st-check-row.info .ic{color:var(--muted)}
+.st-prog{display:grid;gap:8px;margin:4px 0 8px}
+.st-prog[hidden]{display:none}
+.st-prog .so-empty{padding:0;text-align:left;color:var(--ink)}
+.st-bar{height:8px;border-radius:4px;background:var(--line-strong);overflow:hidden}
+.st-bar i{display:block;height:100%;width:0;background:var(--accent);transition:width 200ms var(--ease)}
+.st-open{margin-top:4px}
+#subCheck:disabled{opacity:.5}
+.st-about .st-list{margin:0 0 4px;padding-left:18px;display:grid;gap:8px;font-size:14px;line-height:1.5;color:var(--ink)}
+.st-about .label{margin:14px 4px 6px}
+.st-about .fine{margin-left:4px}

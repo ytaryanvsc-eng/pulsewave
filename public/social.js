@@ -7,6 +7,7 @@
   const root = $('#social');
   const viewer = $('#storyView');
   const S = { enabled: false, inviteRequired: false, me: null, groups: [], unread: { messages: 0, stories: 0 }, stack: [], afterAuth: null, token: 0, timers: [], authMode: 'login', draft: null };
+  const VIDEO_RE = /^[\w-]{11}$/;
   const V = { open: false, gi: 0, si: 0, raf: 0, elapsed: 0, dur: 6000, last: 0, paused: false, loading: false, held: false, suppress: 0, panel: false, delArm: 0, holdT: 0, pressY: 0 };
 
   /* ---------- small helpers ---------- */
@@ -335,7 +336,7 @@
 
     /* ----- new story ----- */
     compose(_, token) {
-      const D = S.draft = { mode: 'photo', blob: null, url: '', bg: 0, busy: false };
+      const D = S.draft = { mode: 'photo', blob: null, url: '', bg: 0, busy: false, music: null };
       const swatches = [0, 1, 2, 3, 4, 5].map((i) => `<button type="button" class="swatch sbg-${i}" role="radio" aria-checked="${i === 0}" data-act="bg" data-bg="${i}" aria-label="Background ${i + 1}"></button>`).join('');
       root.innerHTML = `${bar('New story')}<div class="so-body"><div class="seg" role="radiogroup" aria-label="Story type">
         <button type="button" role="radio" data-act="cmode" data-mode="photo" aria-checked="true">${icon('image', 'sm')}Photo</button>
@@ -346,10 +347,17 @@
             <label class="so-label" for="cCap">Caption (optional)</label><input class="so-input" id="cCap" maxlength="120" autocomplete="off"></div>
           <div id="cText" hidden><div class="so-preview sbg-0" id="cBox"><textarea id="cTxt" maxlength="200" rows="4" placeholder="Write something" aria-label="Story text"></textarea></div>
             <div class="swatches" role="radiogroup" aria-label="Background">${swatches}</div></div>
+          <div class="so-music"><div id="cMusicChip"></div>
+            <button class="btn" type="button" data-act="music-pick" id="cMusicBtn" aria-expanded="false">${icon('music', 'sm')}Add music</button>
+            <div id="cMusicPanel" hidden><label class="so-label" for="muQ">Search songs on YouTube</label>
+              <input class="so-input" id="muQ" maxlength="80" autocomplete="off" placeholder="Song or artist">
+              <div class="list" id="muList"></div>
+              <p class="fine">The story links to the song on YouTube. Pulsewave doesn't copy the audio.</p></div></div>
           <p class="so-err" id="cErr" role="alert" hidden></p>
           <button class="btn primary big" type="submit" id="cGo" disabled>Share to your story</button>
           <p class="fine">Stories disappear after 24 hours and can be seen by people who follow you. Photos are resized, and location details are removed.</p>
         </form></div>`;
+      renderMusicChip();
       if (!alive(token)) return;
     },
 
@@ -437,6 +445,7 @@
   root.addEventListener('input', (e) => {
     if (e.target.id === 'msgIn') { e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`; }
     if (e.target.id === 'cTxt') $('#cGo', root).disabled = !e.target.value.trim();
+    if (e.target.id === 'muQ') searchMusic(e.target.value);
   });
 
   /* ---------- new story: photo or text ---------- */
@@ -459,6 +468,45 @@
       throw new Error('too big');
     } finally { URL.revokeObjectURL(url); }
   }
+  /* ---------- music for a story: a YouTube search, the story links to the song ---------- */
+  const musicLabel = (m) => `${m.title}${m.artist ? ' · ' + m.artist : ''}`;
+  const musicQuery = (m) => (m ? `&music=${encodeURIComponent(m.id)}&musicTitle=${encodeURIComponent(m.title)}&musicArtist=${encodeURIComponent(m.artist || '')}` : '');
+  function renderMusicChip() {
+    const box = $('#cMusicChip', root);
+    const D = S.draft;
+    if (!box || !D) return;
+    box.innerHTML = D.music
+      ? `<div class="so-music-chip">${icon('music', 'sm')}<span>${esc(musicLabel(D.music))}</span><button class="ibtn flat" type="button" data-act="music-clear" aria-label="Remove music">${icon('x', 'sm')}</button></div>`
+      : '';
+  }
+  let musicT = 0;
+  let musicTok = 0;
+  function searchMusic(text) {
+    clearTimeout(musicT);
+    const list = $('#muList', root);
+    const q = text.trim();
+    if (!list) return;
+    if (q.length < 2) { list.innerHTML = ''; return; }
+    const tok = ++musicTok;
+    musicT = setTimeout(async () => {
+      list.innerHTML = '<p class="so-empty">Searching…</p>';
+      try {
+        const d = await PW.api(`/api/search?q=${encodeURIComponent(q)}`);
+        if (tok !== musicTok) return;
+        const items = (d.items || []).filter((v) => VIDEO_RE.test(String(v.id || ''))).slice(0, 12);
+        list.innerHTML = items.length
+          ? items.map((v) => `<button class="so-row" type="button" data-act="music-choose" data-id="${esc(v.id)}" data-title="${esc(v.title || 'Song')}" data-artist="${esc(v.channel || '')}"><span class="so-text"><b>${esc(v.title || 'Untitled')}</b><span class="so-prev">${esc(v.channel || '')}</span></span></button>`).join('')
+          : '<p class="so-empty">No songs found. Try other words.</p>';
+      } catch (e) {
+        if (tok === musicTok) list.innerHTML = `<p class="so-empty">${esc(errText(e))}</p>`;
+      }
+    }, 400);
+  }
+
+  /* ---------- a video or Short shared to a story ---------- */
+  const videoCard = (st) => `<button class="sv-video" type="button" data-act="sv-play" data-vid="${esc(st.video.id)}" data-title="${esc(st.video.title)}"><img src="${esc(thumbOf(st.video.id))}" alt="" loading="lazy" referrerpolicy="no-referrer"><span class="sv-video-title">${esc(st.video.title)}</span><span class="sv-video-go">${icon('play', 'sm')}Watch in Pulsewave</span></button>`;
+  const musicLine = (m) => `<a class="sv-music" href="https://www.youtube.com/watch?v=${encodeURIComponent(m.id)}" target="_blank" rel="noopener">${icon('music', 'sm')}<span>${esc(musicLabel(m))}</span></a>`;
+
   async function postStory() {
     const D = S.draft;
     if (!D || D.busy) return;
@@ -469,11 +517,11 @@
     try {
       if (D.mode === 'photo') {
         if (!D.blob) throw new Error('Choose a photo first.');
-        const r = await fetch(`/api/social/stories?caption=${encodeURIComponent($('#cCap', root).value.trim())}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Pulsewave': '1' }, body: D.blob });
+        const r = await fetch(`/api/social/stories?caption=${encodeURIComponent($('#cCap', root).value.trim())}${musicQuery(D.music)}`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Pulsewave': '1' }, body: D.blob });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(data.error || 'Could not post your story.'), { status: r.status, code: data.code });
       } else {
-        await sapi('/stories', { method: 'POST', body: { text: $('#cTxt', root).value, bg: D.bg } });
+        await sapi('/stories', { method: 'POST', body: { text: $('#cTxt', root).value, bg: D.bg, music: D.music || undefined } });
       }
       if (D.url) URL.revokeObjectURL(D.url);
       S.draft = null;
@@ -550,15 +598,15 @@
       <div class="sv-head">${av(g.user, g.display, 'sm')}<div class="sv-who"><b>${esc(g.mine ? 'Your story' : g.display)}</b><small>${esc(ago(st.at))}</small></div>
         <button class="sv-btn" type="button" data-act="sv-close" aria-label="Close story">${icon('x')}</button></div>
       <div class="sv-stage" id="svStage">
-        ${st.type === 'photo' ? `<img class="sv-img" id="svImg" src="${esc(st.src)}" alt="${st.caption ? `Story photo: ${esc(st.caption)}` : 'Story photo'}">` : `<div class="sv-text sbg-${st.bg}"><p>${esc(st.text)}</p></div>`}
+        ${st.type === 'photo' ? `<img class="sv-img" id="svImg" src="${esc(st.src)}" alt="${st.caption ? `Story photo: ${esc(st.caption)}` : 'Story photo'}">` : st.type === 'video' ? videoCard(st) : `<div class="sv-text sbg-${st.bg}"><p>${esc(st.text)}</p></div>`}
         <button class="sv-zone prev" type="button" data-act="sv-prev" aria-label="Previous"></button>
         <button class="sv-zone next" type="button" data-act="sv-next" aria-label="Next"></button>
       </div>
       ${st.caption ? `<p class="sv-caption">${esc(st.caption)}</p>` : ''}
-      <div class="sv-foot">${foot}</div><div class="sv-panel glass" id="svPanel" hidden></div>`;
+      ${st.music ? musicLine(st.music) : ''}<div class="sv-foot">${foot}</div><div class="sv-panel glass" id="svPanel" hidden></div>`;
     V.elapsed = 0;
     V.paused = false;
-    V.dur = st.type === 'photo' ? 6000 : 5000;
+    V.dur = st.type === 'photo' ? 6000 : st.type === 'video' ? 12000 : 5000;
     V.loading = st.type === 'photo';
     const img = $('#svImg', viewer);
     if (img) {
@@ -696,6 +744,28 @@
         $('#cGo', root).disabled = D.mode === 'photo' ? !D.blob : !$('#cTxt', root).value.trim();
         break;
       }
+      case 'music-pick': {
+        const p = $('#cMusicPanel', root);
+        const opening = p.hidden;
+        p.hidden = !opening;
+        el.setAttribute('aria-expanded', String(opening));
+        if (opening) $('#muQ', root).focus({ preventScroll: true });
+        break;
+      }
+      case 'music-choose': {
+        const D = S.draft;
+        if (!D) break;
+        D.music = { id: el.dataset.id, title: el.dataset.title, artist: el.dataset.artist || '' };
+        renderMusicChip();
+        $('#cMusicPanel', root).hidden = true;
+        $('#cMusicBtn', root).setAttribute('aria-expanded', 'false');
+        break;
+      }
+      case 'music-clear': {
+        if (S.draft) S.draft.music = null;
+        renderMusicChip();
+        break;
+      }
       case 'bg': {
         const D = S.draft;
         if (!D) break;
@@ -706,6 +776,7 @@
       }
       case 'view': openViewer(Number(el.dataset.gi)); break;
       case 'sv-close': closeViewer(); break;
+      case 'sv-play': closeViewer(); PW.openVideo(el.dataset.vid, el.dataset.title); break;
       case 'sv-next': if (Date.now() > V.suppress) nextStory(); break;
       case 'sv-prev': if (Date.now() > V.suppress) prevStory(); break;
       case 'sv-add': closeViewer(); open('compose'); break;
@@ -775,7 +846,22 @@
     if (S.me) open('share', v);
     else { S.authMode = 'login'; S.afterAuth = () => open('share', v); open('auth'); }
   };
-  window.Social = { sendVideo };
+    // share a video or Short to your story (asks you to sign in first)
+  function storyVideo(id, title, channel) {
+    if (!S.enabled) { toast('Friends is turned off on this server.', 'info'); return; }
+    const share = async () => {
+      try {
+        await sapi('/stories', { method: 'POST', body: { type: 'video', video: { id, title, channel }, caption: '' } });
+        toast('Added to your story.', 'ok');
+        loadStories();
+      } catch (e) { toast(errText(e), 'bad'); }
+    };
+    if (S.me) { share(); return; }
+    S.authMode = 'login';
+    S.afterAuth = share;
+    open('auth');
+  }
+  window.Social = { sendVideo, storyVideo };
 
   init();
 })();

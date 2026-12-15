@@ -22,7 +22,7 @@ Watch YouTube videos inside the app, search for anything, and save songs as **MP
 
 ## Sign in with your Google account
 
-Signing in brings your YouTube subscriptions into Pulsewave: your channels, with their logos, appear in the Subscriptions tab and drive **For you**. Pulsewave reads your subscriptions and, in the Android app, can **like videos for you** when you tap Like. It never posts, comments, subscribes or deletes anything. Subscribing to a channel inside Pulsewave is saved on your phone only. In a browser, sign-in is read-only and Likes stay on this phone.
+Signing in brings your YouTube subscriptions into Pulsewave: your channels, with their logos, appear in the Subscriptions tab and drive **For you**. Pulsewave reads your subscriptions and, in the Android app, can **like videos for you**, **post comments** and **upload videos** when you ask it to. It never subscribes or deletes anything for you. Subscribing to a channel inside Pulsewave is saved on your phone only. In a browser, sign-in is read-only and Likes stay on this phone.
 
 Google doesn't let any app sign people in without the app being registered in Google Cloud, so there is a one-time setup (about 10 minutes, free). Until you do it, the **You** tab offers a profile with just your name on this phone instead.
 
@@ -32,7 +32,7 @@ The app signs in with Google's own account picker, the same as other apps on you
 
 1. Open <https://console.cloud.google.com> and create a project.
 2. **APIs & Services → Library**: enable **YouTube Data API v3**.
-3. **OAuth consent screen** (or **Google Auth Platform**): choose **External**, fill in the app name and your email, and add your own Google account under **Test users**. Under **Data access**, add the scope `.../auth/youtube.force-ssl` (this is the one YouTube requires for reading subscriptions and liking videos). If you set up an earlier version with `youtube.readonly`, add this scope too, then sign out and back in so Google asks again.
+3. **OAuth consent screen** (or **Google Auth Platform**): choose **External**, fill in the app name and your email, and add your own Google account under **Test users**. Under **Data access**, add these two scopes: `.../auth/youtube.force-ssl` (reading subscriptions, likes, comments and subscriber counts) and `.../auth/youtube.upload` (uploading videos). If you set up an earlier version, add them too; people then sign in again once so Google can ask for the new permission.
 4. **Credentials → Create credentials → OAuth client ID**, application type **Android**:
    - Package name: `app.pulsewave`
    - SHA-1 certificate fingerprint: `8E:77:FF:0E:76:25:6A:55:A3:08:AA:B6:4C:FA:51:C0:38:7B:AB:1A` (the key in `android/keystore/pulsewave.jks`; if you replace that key, use its SHA-1 instead. Get it with `keytool -list -v -keystore android/keystore/pulsewave.jks -storepass pulsewave -alias pulsewave`)
@@ -67,6 +67,7 @@ Pulsewave has an Instagram-style layer for you and your friends:
 
 - **Stories**: share a photo or a line of text. It disappears after 24 hours. People who follow you see it in the row at the top of Home, can like it, and you can see who looked and who liked.
 - **Messages**: chat one to one, and send a video or Short straight from the watch screen. Tap the chat icon at the top of Home.
+- **Stories** can also carry a song (found with a YouTube search, linked to the song on YouTube, not copied) or a video or Short you share from the watch screen or a Short.
 - **Likes**: the Like button on videos and Shorts. In the Android app, signed in with Google, it likes the video on your real YouTube account. Without that (browser, or not signed in) it is saved on this phone only.
 
 ### Host it for your friends
@@ -79,6 +80,19 @@ Friends only connects people who use the **same Pulsewave server**. Everyone ins
 - Messages are **not end-to-end encrypted**: whoever runs the server can read them. There are no push notifications; the app checks for new messages while it is open.
 - It is built for small groups. Moderation is limited to inviting people and blocking.
 - Stories are photos and text only. Photos are resized and their location details removed.
+
+## Create, comments and subscriber counts
+
+- **Create** (the upload button at the top of the app): choose a video from your phone and upload it to your YouTube channel with a title, description, tags, category, who can see it and "made for kids". Uploads **start as Private**. Growth checks show what to improve before you upload, and keyword ideas come from YouTube's own search suggestions. They are advice, not a promise: nothing here can guarantee views, and buying views or fake engagement breaks YouTube's rules.
+- **Comments** under a video: read the top 25 comments and post a comment as your own account (Android app, signed in with Google).
+- **Subscriber counts** (You tab): see how many subscribers your channels have and how much they changed since your last check.
+- **About** (You tab): what Pulsewave keeps, and what Google lets it do.
+
+Limits to know about:
+
+- YouTube's API has a daily quota for each Google Cloud project. The default is 10,000 units a day, and one upload uses about 1,600, so roughly six uploads a day. Comments and counts use far less.
+- An upload is sent in one go. If the connection drops, start it again.
+- Pulsewave can't see your analytics, so it can't tell you the best time to post.
 
 ## How it works
 
@@ -259,7 +273,8 @@ You can put these as `NAME=value` lines in a file called `.env` next to `server.
 
 ```
 server.js             API: search, home feed, video details, related, channel, channel logos, Shorts, suggestions, downloads, progress stream, file serving
-social.js            Friends: accounts, stories, likes, messages (JSON store in DATA_DIR)
+social.js            Friends: accounts, stories (with music and shared videos), messages (JSON store in DATA_DIR)
+studio.js            Create (upload with growth checks), subscriber counts, comments, About
 account.js           Google sign-in (device flow, read-only) and the YouTube subscriptions list
 public/               The web app (index.html, styles.css, app.js, service worker, Inter font)
 termux/               setup.sh, start.sh (run the server on Android) and get-apk.sh (build the APK)

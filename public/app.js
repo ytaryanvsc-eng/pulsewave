@@ -478,10 +478,14 @@
     nativeAt = Date.now();
     try { window.Android.googleRefresh(); } catch { /* an older app without Google support */ }
   }
+  // small event hooks for the feature modules (studio.js)
+  const hooks = { watch: [], google: [] };
+  const emit = (name, arg) => { for (const fn of hooks[name]) { try { fn(arg); } catch (e) { console.error(e); } } };
   window.__pwGoogle = (raw) => {
     let r;
     try { r = JSON.parse(raw); } catch { return; }
     if (!r || typeof r !== 'object') return;
+    if (r.kind === 'comments' || r.kind === 'comment' || r.kind === 'counts' || r.kind === 'upload') { emit('google', r); return; }
     if (r.kind === 'rate' || r.kind === 'rating') { onRateResult(r); return; }
     if (r.interactive && state.signin.stage === 'starting') resetSignin();
     if (!r.interactive && !state.account.signedIn) return; // a quiet refresh that finished after Sign out
@@ -1204,6 +1208,7 @@
     addHistory(item);
     askRating(item.id);
     paintWatch();
+    emit('watch', item);
     els.wBody.scrollTop = 0;
     mountPlayer(item.id);
     state.watchOpen = true;
@@ -1412,6 +1417,7 @@
         <div class="sh-rail">
           <button class="ibtn glass${isLiked(it.id) ? ' is-liked' : ''}" type="button" data-like="${it.id}" aria-pressed="${isLiked(it.id)}" aria-label="Like this Short">${icon('thumbs-up')}</button>
           <button class="ibtn glass" type="button" data-send="${it.id}" aria-label="Send this Short to a friend">${icon('send')}</button>
+          <button class="ibtn glass" type="button" data-story="${it.id}" data-title="${esc(it.title)}" data-channel="${esc(it.channel || '')}" aria-label="Add this Short to your story">${icon('image')}</button>
           <button class="ibtn glass" type="button" data-dl="${it.id}" aria-label="Download this Short">${icon('download')}</button>
           <button class="ibtn glass" type="button" data-sh="share" data-id="${it.id}" aria-label="Share this Short">${icon('share')}</button>
           <a class="ibtn glass" href="${shortUrl(it.id)}" target="_blank" rel="noopener" aria-label="Open on YouTube">${icon('external')}</a>
@@ -1934,6 +1940,8 @@
     api, esc, icon, toast, store, $, $$, reduce, hueOf, firstChar, thumbOf, ID_RE, copyText,
     nativeGoogle: NATIVE_GOOGLE,
     onBack: (fn) => backHooks.push(fn),
+    on: (name, fn) => { if (hooks[name]) hooks[name].push(fn); },
+    watching: () => (W ? W.item : null),
     setSocialOpen(on) { state.social = !!on; syncChrome(); },
     openVideo(id, title) { state.social = false; syncChrome(); openWatch(itemById(id) || { id, title: title || 'Untitled' }); },
     goHome() { state.social = false; syncChrome(); goView('home'); },

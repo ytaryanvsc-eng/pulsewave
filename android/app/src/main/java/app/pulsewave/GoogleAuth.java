@@ -3,7 +3,12 @@ package app.pulsewave;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.ContentResolver;
 import android.content.IntentSender;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
@@ -11,10 +16,13 @@ import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.Scope;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.util.Collections;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Google sign-in through Google Play services, using the app's own Android OAuth client
@@ -35,6 +43,8 @@ final class GoogleAuth {
 
     static final int REQUEST_CODE = 4242;
     private static final String SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl";
+    // uploading videos to the person's channel (added in version 2: people sign in again once to allow it)
+    private static final String UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload";
     static final String API_BASE = "https://www.googleapis.com/youtube/v3";
 
     private final Activity activity;
@@ -51,6 +61,8 @@ final class GoogleAuth {
     private volatile boolean pendingInteractive;
     private volatile String pendingVideo = "";
     private volatile String pendingRating = "";
+    // the video chosen for an upload (set just before an upload job starts)
+    private volatile Uri uploadUri;
 
     GoogleAuth(Activity activity, Listener listener) {
         this.activity = activity;
@@ -75,6 +87,44 @@ final class GoogleAuth {
         run("rating", false, id, "");
     }
 
+    /** The top comments on a video. Quiet: if Google needs a screen, the page is told to sign in again. */
+    void comments(String id) {
+        run("comments", false, id, "");
+    }
+
+    /** Post a comment as the person. Google may ask for permission first. */
+    void comment(String id, String text) {
+        run("comment", true, id, text);
+    }
+
+    /** Subscriber counts for channels. @param idsJson a JSON array of channel ids. */
+    void counts(String idsJson) {
+        run("counts", true, "", idsJson);
+    }
+
+    boolean isBusy() {
+        return busy;
+    }
+
+    /**
+     * Upload the video at uri to the person's channel. The metadata is the JSON the page built
+     * (title, description, tags, privacy). Progress arrives as {"kind":"upload","phase":...} results.
+     */
+    void upload(Uri uri, String metaJson) {
+        if (busy) {
+            listener.onResult(uploadEvent("error", "BUSY", "Wait for the current Google request to finish, then try again.", 0, ""));
+            return;
+        }
+        uploadUri = uri;
+        listener.onResult(uploadEvent("picked", "", "", 0, ""));
+        run("upload", true, "", metaJson == null ? "" : metaJson);
+    }
+
+    /** The person backed out of the file picker. */
+    void uploadCancelled() {
+        listener.onResult(uploadEvent("cancelled", "CANCELLED", "No video was chosen.", 0, ""));
+    }
+
     private void run(String jobKind, boolean withScreen, String id, String value) {
         if (busy) {
             // keep the most important waiting job: one that may show a screen beats a quiet one
@@ -92,8 +142,11 @@ final class GoogleAuth {
         videoId = id;
         rating = value;
         try {
+            List<Scope> scopes = new ArrayList<>();
+            scopes.add(new Scope(SCOPE));
+            if ("upload".equals(jobKind)) scopes.add(new Scope(UPLOAD_SCOPE));
             AuthorizationRequest request = AuthorizationRequest.builder()
-                    .setRequestedScopes(Collections.singletonList(new Scope(SCOPE)))
+                    .setRequestedScopes(scopes)
                     .build();
             Identity.getAuthorizationClient(activity)
                     .authorize(request)
@@ -149,12 +202,27 @@ final class GoogleAuth {
         final String job = kind;
         final String id = videoId;
         final String value = rating;
+        if ("upload".equals(job)) {
+            new Thread(() -> doUpload(token, value), "pulsewave-upload").start();
+            return;
+        }
         new Thread(() -> {
             String json;
             try {
                 YouTubeApi api = new YouTubeApi(API_BASE);
                 JSONObject data;
-                if ("rate".equals(job)) {
+                if ("comments".equals(job)) {
+                    data = new JSONObject();
+                    data.put("id", id);
+                    data.put("items", api.comments(token, id));
+                } else if ("comment".equals(job)) {
+                    data = new JSONObject();
+                    data.put("id", id);
+                    data.put("posted", api.comment(token, id, value));
+                } else if ("counts".equals(job)) {
+                    data = new JSONObject();
+                    data.put("items", api.counts(token, idList(value)));
+                } else if ("rate".equals(job)) {
                     api.rate(token, id, value);
                     data = new JSONObject();
                     data.put("id", id);
@@ -177,6 +245,74 @@ final class GoogleAuth {
             }
             finish(json);
         }, "pulsewave-google").start();
+    }
+
+    private void doUpload(String token, String metaJson) {
+        Uri uri = uploadUri;
+        try {
+            ContentResolver cr = activity.getContentResolver();
+            String mime = cr.getType(uri);
+            if (mime == null || !mime.startsWith("video/")) mime = "video/mp4";
+            long length = -1;
+            try (AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r")) {
+                if (afd != null) length = afd.getLength();
+            } catch (Exception ignored) {
+                // some pickers only report the size through the query below
+            }
+            if (length <= 0) {
+                try (Cursor cur = cr.query(uri, new String[] {OpenableColumns.SIZE}, null, null, null)) {
+                    if (cur != null && cur.moveToFirst() && !cur.isNull(0)) length = cur.getLong(0);
+                }
+            }
+            if (length <= 0) {
+                throw new YouTubeApi.ApiError("FAILED", "Pulsewave could not read the size of that video. Pick it from your phone's storage.");
+            }
+            JSONObject meta = YouTubeApi.uploadBody(metaJson);
+            try (InputStream in = cr.openInputStream(uri)) {
+                if (in == null) throw new YouTubeApi.ApiError("FAILED", "Pulsewave could not open that video.");
+                final long total = length;
+                String id = new YouTubeApi(API_BASE).upload(token, meta, mime, in, length, (sent, all) -> {
+                    int pct = (int) (sent * 100 / total);
+                    listener.onResult(uploadEvent("progress", "", "", pct, ""));
+                });
+                finish(uploadEvent("done", "", "", 100, id));
+            }
+        } catch (YouTubeApi.ApiError e) {
+            finish(uploadEvent("error", e.code, e.getMessage(), 0, ""));
+        } catch (Exception e) {
+            finish(uploadEvent("error", "FAILED", "The upload did not finish. Try again.", 0, ""));
+        }
+    }
+
+    private static String uploadEvent(String phase, String code, String message, int pct, String id) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", phase.equals("done") || phase.equals("picked") || phase.equals("progress"));
+            o.put("kind", "upload");
+            o.put("phase", phase);
+            o.put("pct", pct);
+            o.put("id", id);
+            if (!code.isEmpty()) o.put("code", code);
+            if (!message.isEmpty()) o.put("message", message);
+            return o.toString();
+        } catch (JSONException e) {
+            return "{\"ok\":false,\"kind\":\"upload\",\"phase\":\"error\",\"code\":\"FAILED\"}";
+        }
+    }
+
+    /** The channel ids in a JSON array string (ignores anything that is not a channel id). */
+    private static List<String> idList(String json) {
+        List<String> ids = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(json == null ? "[]" : json);
+            for (int i = 0; i < arr.length() && ids.size() < 200; i++) {
+                String id = arr.optString(i, "");
+                if (id.matches("^UC[\\w-]{22}$")) ids.add(id);
+            }
+        } catch (JSONException ignored) {
+            // no ids
+        }
+        return ids;
     }
 
     private void fail(Exception e) {

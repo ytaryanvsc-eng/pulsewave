@@ -53,6 +53,8 @@ public class MainActivity extends Activity {
     private GoogleAuth google;
     private ValueCallback<Uri[]> fileCallback; // the photo picker for stories
     private static final int FILE_REQUEST = 4243;
+    private static final int UPLOAD_PICK = 4244;
+    private volatile String pendingUploadMeta = "";
 
     // full-screen video
     private View customView;
@@ -265,6 +267,14 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == UPLOAD_PICK) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                google.upload(data.getData(), pendingUploadMeta);
+            } else {
+                google.uploadCancelled();
+            }
+            return;
+        }
         if (google != null && google.onActivityResult(requestCode, resultCode, data)) return;
         super.onActivityResult(requestCode, resultCode, data);
     }
@@ -300,6 +310,47 @@ public class MainActivity extends Activity {
         public void googleRefresh() {
             runOnUiThread(() -> {
                 if (onServerPage()) google.start(false);
+            });
+        }
+
+        /** The top comments on a video (read-only, quiet). */
+        @JavascriptInterface
+        public void googleComments(final String id) {
+            runOnUiThread(() -> {
+                if (onServerPage()) google.comments(id == null ? "" : id);
+            });
+        }
+
+        /** Post a comment on a video as the signed-in person. */
+        @JavascriptInterface
+        public void googleComment(final String id, final String text) {
+            runOnUiThread(() -> {
+                if (onServerPage()) google.comment(id == null ? "" : id, text == null ? "" : text);
+            });
+        }
+
+        /** Subscriber counts for a JSON array of channel ids. */
+        @JavascriptInterface
+        public void googleCounts(final String idsJson) {
+            runOnUiThread(() -> {
+                if (onServerPage()) google.counts(idsJson == null ? "[]" : idsJson);
+            });
+        }
+
+        /** Choose a video from this phone and upload it to the person's channel. meta is the JSON from the Create screen. */
+        @JavascriptInterface
+        public void googleUpload(final String meta) {
+            runOnUiThread(() -> {
+                if (!onServerPage()) return;
+                if (google.isBusy()) {
+                    google.upload(null, "");
+                    return;
+                }
+                pendingUploadMeta = meta == null ? "" : meta;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("video/*");
+                startActivityForResult(pick, UPLOAD_PICK);
             });
         }
 

@@ -71,6 +71,14 @@ const now = () => Date.now();
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const fail = (res, status, error, code) => res.status(status).json({ error, code: code || undefined });
 const cleanName = (s, max = 40) => String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+// a YouTube video reference kept on a story (a song for the story music, or a shared video/Short)
+const cleanRef = (o, titleKey, extraKey) => {
+  if (!o || typeof o !== 'object' || !VIDEO_RE.test(String(o.id || ''))) return null;
+  const ref = { id: String(o.id), title: cleanName(o[titleKey], 120) || 'YouTube video' };
+  const extra = extraKey ? cleanName(o[extraKey], 80) : '';
+  if (extra) ref[extraKey] = extra;
+  return ref;
+};
 const same = (a, b) => {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));
@@ -347,6 +355,8 @@ function register(app, { rateLimit }) {
       liked: (s.likes || []).includes(me), seen: (s.views || []).includes(me),
     };
     if (s.type === 'photo') o.src = `${base}/media/${s.id}`;
+    if (s.type === 'video' && s.video) o.video = s.video;
+    if (s.music) o.music = s.music;
     if (mine) { o.likes = (s.likes || []).length; o.views = (s.views || []).length; }
     return o;
   }
@@ -375,6 +385,23 @@ function register(app, { rateLimit }) {
     if (activeStories(me).length >= MAX_ACTIVE_STORIES) return fail(res, 400, 'You already have the most stories allowed. Delete one first.');
     const id = crypto.randomBytes(9).toString('base64url');
     const story = { id, user: me, at: now(), exp: now() + STORY_TTL, likes: [], views: [] };
+    const body = req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? req.body : {};
+    if (body.type === 'video') {
+      // a funny video or Short shared to the story; it plays in Pulsewave, never a copy of the file
+      const video = cleanRef(body.video, 'title', 'channel');
+      if (!video) return fail(res, 400, 'That video cannot be shared.');
+      story.type = 'video';
+      story.video = video;
+      story.caption = cleanName(body.caption, 120);
+      db.stories[id] = story;
+      save();
+      return res.json(storyJson(story, me));
+    }
+    // a song for the story: shown with a link to the song on YouTube
+    const music = cleanRef(
+      Buffer.isBuffer(req.body) ? { id: req.query.music, title: req.query.musicTitle, artist: req.query.musicArtist } : body.music,
+      'title', 'artist');
+    if (music) story.music = music;
     if (Buffer.isBuffer(req.body) && req.body.length) {
       const b = req.body;
       if (b.length < 100 || b[0] !== 0xff || b[1] !== 0xd8 || b[2] !== 0xff) return fail(res, 400, 'Choose a JPEG photo.');
@@ -388,8 +415,8 @@ function register(app, { rateLimit }) {
         return fail(res, 500, 'Could not save the photo on the server.');
       }
     } else {
-      const text = cleanName((req.body || {}).text, 200);
-      const bg = Number.isInteger((req.body || {}).bg) ? (req.body || {}).bg : 0;
+      const text = cleanName(body.text, 200);
+      const bg = Number.isInteger(body.bg) ? body.bg : 0;
       if (!text) return fail(res, 400, 'Write something or choose a photo.');
       story.type = 'text';
       story.text = text;
